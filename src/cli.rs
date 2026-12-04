@@ -8,11 +8,11 @@ use treeline::{default_threads, MAX_DEPTH, MAX_THREADS};
 pub const USAGE: &str = "Usage: treeline [PATH] [--depth N] [--top N] [--threads N]
 
 Shows the largest files and folders under PATH (default: .).
-  --depth N   levels below PATH to show, 1 to 256 (default: 1)
-  --top N     number of entries to show in each folder (default: 20)
-  --threads N folders to list at once, 1 to 256 (default: one per CPU, up to 16)
-  --          treat what follows as PATH, even if it starts with '-'
-  -h, --help  show this help";
+  --depth N     levels below PATH to show, 1 to 256 (default: 1)
+  --top N       number of entries to show in each folder (default: 20)
+  --threads N   folders to list at once, 1 to 256 (default: one per CPU, up to 16)
+  --            treat what follows as PATH, even if it starts with '-'
+  -h, --help    show this help";
 
 pub struct Args {
     pub root: PathBuf,
