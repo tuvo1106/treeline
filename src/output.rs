@@ -16,8 +16,9 @@ pub fn write_report(out: &mut impl Write, report: &Report, top: usize) -> io::Re
     out.flush()
 }
 
-/// Writes up to `top` entries, each followed by its own children, indented.
-/// Percentages are shares of the whole scan, so they compare across levels.
+/// Writes up to `top` entries, each followed by its own children, indented,
+/// then one line summing up any that were left out. Percentages are shares of
+/// the whole scan, so they compare across levels.
 fn write_entries(
     out: &mut impl Write,
     entries: &[Entry],
@@ -25,29 +26,50 @@ fn write_entries(
     top: usize,
     level: usize,
 ) -> io::Result<()> {
-    for entry in entries.iter().take(top) {
-        let share = if total == 0 {
-            0.0
-        } else {
-            entry.totals.bytes as f64 * 100.0 / total as f64
-        };
+    let (shown, hidden) = entries.split_at(top.min(entries.len()));
+    for entry in shown {
         let suffix = if entry.is_dir { "\\" } else { "" };
-        let note = if entry.incomplete {
-            "  (incomplete)"
-        } else {
-            ""
-        };
-        writeln!(
+        let label = format!("{}{suffix}", entry.name.to_string_lossy());
+        write_line(
             out,
-            "{:>10}  {share:5.1}%  {:indent$}{}{suffix}{note}",
-            format_size(entry.totals.bytes),
-            "",
-            entry.name.to_string_lossy(),
-            indent = level * 2
+            entry.totals.bytes,
+            total,
+            level,
+            &label,
+            entry.incomplete,
         )?;
         write_entries(out, &entry.children, total, top, level + 1)?;
     }
+    if !hidden.is_empty() {
+        let bytes = hidden.iter().map(|entry| entry.totals.bytes).sum();
+        let label = format!("... {} more", hidden.len());
+        let incomplete = hidden.iter().any(|entry| entry.incomplete);
+        write_line(out, bytes, total, level, &label, incomplete)?;
+    }
     Ok(())
+}
+
+fn write_line(
+    out: &mut impl Write,
+    bytes: u64,
+    total: u64,
+    level: usize,
+    label: &str,
+    incomplete: bool,
+) -> io::Result<()> {
+    let share = if total == 0 {
+        0.0
+    } else {
+        bytes as f64 * 100.0 / total as f64
+    };
+    let note = if incomplete { "  (incomplete)" } else { "" };
+    writeln!(
+        out,
+        "{:>10}  {share:5.1}%  {:indent$}{label}{note}",
+        format_size(bytes),
+        "",
+        indent = level * 2
+    )
 }
 
 #[cfg(test)]
@@ -105,6 +127,7 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "     100 B  100.0%  big\\");
         assert_eq!(lines[1], "      60 B   60.0%    a");
-        assert_eq!(lines[2], "");
+        assert_eq!(lines[2], "      40 B   40.0%    ... 1 more");
+        assert_eq!(lines[3], "");
     }
 }
