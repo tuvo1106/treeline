@@ -25,9 +25,21 @@ commit-msg:
 pre-commit:
   parallel: true
   commands:
+    # Reads what is staged, which may differ from the file on disk. The output is
+    # compared here because `rustfmt --check` succeeds on standard input even
+    # when it finds differences.
     format:
-      glob: "*.rs"
-      run: cargo fmt --all -- --check
+      run: |
+        status=0
+        for file in $(git diff --cached --name-only --diff-filter=ACMR -- '*.rs'); do
+          staged=$(git show ":$file" | sed 's/\r$//')
+          if ! formatted=$(git show ":$file" | rustfmt --edition 2021 -q --emit stdout) ||
+            [ "$(printf '%s' "$formatted" | sed 's/\r$//')" != "$staged" ]; then
+            echo "✗ Not formatted: $file (run cargo fmt --all, then stage it)"
+            status=1
+          fi
+        done
+        exit $status
 
     # Treat this repo as public: no secrets committed, ever — not "temporarily",
     # not in a branch you plan to squash.
