@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod explorer;
+mod input;
 mod tree;
 
 use std::path::PathBuf;
@@ -11,6 +12,7 @@ use std::thread;
 use eframe::egui;
 use treeline::{default_threads, format_size, scan, Entry, MAX_DEPTH};
 
+use input::PathField;
 use tree::{Id, Tree};
 
 const SIZE_WIDTH: f32 = 80.0;
@@ -29,7 +31,7 @@ fn main() -> eframe::Result {
         Box::new(move |creation| {
             let mut app = App::default();
             if let Some(path) = first {
-                app.path = path.display().to_string();
+                app.path.pick(path);
                 app.start(&creation.egui_ctx);
             }
             Ok(Box::new(app))
@@ -48,7 +50,7 @@ enum State {
 
 #[derive(Default)]
 struct App {
-    path: String,
+    path: PathField,
     state: State,
     /// The last thing that went wrong outside of scanning.
     notice: Option<String>,
@@ -63,21 +65,20 @@ enum Action {
 impl App {
     /// Scans the typed path on another thread, replacing any earlier result.
     fn start(&mut self, ctx: &egui::Context) {
-        let typed = self.path.trim().to_owned();
-        if typed.is_empty() {
+        let Some(target) = self.path.target() else {
             return;
-        }
+        };
         self.notice = None;
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         thread::spawn(move || {
             // Explorer needs absolute paths later on.
-            let result = std::path::absolute(&typed)
+            let result = std::path::absolute(&target)
                 .and_then(|root| {
                     let report = scan(&root, MAX_DEPTH, default_threads())?;
                     Ok(Tree::new(root, report))
                 })
-                .map_err(|error| format!("Cannot read {typed}: {error}"));
+                .map_err(|error| format!("Cannot read {}: {error}", target.display()));
             // The window may have closed in the meantime.
             let _ = sender.send(result);
             ctx.request_repaint();
@@ -106,16 +107,19 @@ impl App {
             ui.add_enabled_ui(idle, |ui| {
                 if ui.button("Browse…").clicked() {
                     if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                        self.path = folder.display().to_string();
+                        self.path.pick(folder);
                         start = true;
                     }
                 }
                 start |= ui.button("Scan").clicked();
                 let field = ui.add(
-                    egui::TextEdit::singleline(&mut self.path)
+                    egui::TextEdit::singleline(&mut self.path.text)
                         .hint_text("Folder to scan")
                         .desired_width(f32::INFINITY),
                 );
+                if field.changed() {
+                    self.path.edited();
+                }
                 start |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
         });
