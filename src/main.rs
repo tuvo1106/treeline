@@ -1,0 +1,93 @@
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use treeline::{format_size, scan};
+
+const USAGE: &str = "Usage: treeline [PATH] [--top N]
+
+Shows the largest files and folders directly inside PATH (default: .).
+  --top N     number of entries to show (default: 20)
+  -h, --help  show this help";
+
+struct Args {
+    root: PathBuf,
+    top: usize,
+}
+
+/// Returns `None` when help was requested.
+fn parse_args(mut raw: impl Iterator<Item = std::ffi::OsString>) -> Result<Option<Args>, String> {
+    let mut root = None;
+    let mut top = 20;
+    while let Some(arg) = raw.next() {
+        match arg.to_str() {
+            Some("-h" | "--help") => return Ok(None),
+            Some("--top") => {
+                top = raw
+                    .next()
+                    .and_then(|v| v.to_str()?.parse().ok())
+                    .ok_or("--top needs a number")?;
+            }
+            Some(flag) if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
+            _ if root.is_none() => root = Some(PathBuf::from(arg)),
+            _ => return Err("only one PATH is allowed".into()),
+        }
+    }
+    Ok(Some(Args {
+        root: root.unwrap_or_else(|| PathBuf::from(".")),
+        top,
+    }))
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args(std::env::args_os().skip(1)) {
+        Ok(Some(args)) => args,
+        Ok(None) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Err(message) => {
+            eprintln!("treeline: {message}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+
+    let report = match scan(&args.root) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("treeline: cannot read {}: {error}", args.root.display());
+            return ExitCode::FAILURE;
+        }
+    };
+
+    for entry in report.entries.iter().take(args.top) {
+        let share = if report.totals.bytes == 0 {
+            0.0
+        } else {
+            entry.totals.bytes as f64 * 100.0 / report.totals.bytes as f64
+        };
+        let name = entry.path.file_name().unwrap_or(entry.path.as_os_str());
+        let suffix = if entry.is_dir { "\\" } else { "" };
+        println!(
+            "{:>10}  {share:5.1}%  {}{suffix}",
+            format_size(entry.totals.bytes),
+            name.to_string_lossy()
+        );
+    }
+    println!(
+        "\nTotal: {} ({} bytes) in {} files",
+        format_size(report.totals.bytes),
+        report.totals.bytes,
+        report.totals.files
+    );
+
+    if !report.skipped.is_empty() {
+        eprintln!(
+            "\nSkipped {} unreadable paths, so the total is low. First few:",
+            report.skipped.len()
+        );
+        for skipped in report.skipped.iter().take(5) {
+            eprintln!("  {}: {}", skipped.path.display(), skipped.error);
+        }
+    }
+    ExitCode::SUCCESS
+}
