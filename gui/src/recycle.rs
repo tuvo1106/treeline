@@ -3,13 +3,15 @@
 use std::io;
 use std::path::{Component, Path, Prefix};
 
-/// What became of the item.
-#[derive(Debug, PartialEq, Eq)]
+/// What became of the item once Windows had been asked to move it.
+#[derive(Debug)]
 pub enum Outcome {
     /// It is no longer where it was.
     Gone,
     /// It, or part of it, is still there, because the user backed out.
     StillThere,
+    /// Something went wrong, and part of it may have moved.
+    Failed(io::Error),
 }
 
 /// The longest path, in UTF-16 units, that the shell's file operations accept.
@@ -55,8 +57,23 @@ fn check_path(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Checks that what is on the disk is still the kind of thing that was scanned.
-fn check_item(path: &Path, is_dir: bool) -> io::Result<()> {
+/// Checks that what is on the disk is still the kind of thing that was scanned,
+/// and is still reached from `root` without going through a link.
+fn check_item(root: &Path, path: &Path, is_dir: bool) -> io::Result<()> {
+    let Ok(below) = path.strip_prefix(root) else {
+        return Err(io::Error::other("it is not inside the scanned folder"));
+    };
+    // The scan never follows links below the root, so any there now are new and
+    // could lead anywhere. The root itself may be one.
+    let mut folder = root.to_path_buf();
+    for name in below.parent().into_iter().flatten() {
+        folder.push(name);
+        if std::fs::symlink_metadata(&folder)?.file_type().is_symlink() {
+            return Err(io::Error::other(
+                "a folder above it has become a link, so scan again first",
+            ));
+        }
+    }
     // Does not follow links.
     let found = std::fs::symlink_metadata(path)?;
     if found.file_type().is_symlink() || found.is_dir() != is_dir {
@@ -67,13 +84,37 @@ fn check_item(path: &Path, is_dir: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Moves a file or folder to the Recycle Bin. Where Windows would have to delete
-/// it for good instead, it asks the user first.
+/// Works out what became of an item from what is on the disk, which settles it
+/// whatever the shell reports.
+fn settle(path: &Path, aborted: bool, code: i32) -> Outcome {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // A drive or share that has dropped out also reports "not found".
+            match path.parent().map(std::fs::symlink_metadata) {
+                Some(Ok(_)) => Outcome::Gone,
+                _ => Outcome::Failed(io::Error::other(
+                    "its folder can no longer be reached, so it may not have moved",
+                )),
+            }
+        }
+        Err(error) => Outcome::Failed(error),
+        Ok(_) if aborted => Outcome::StillThere,
+        // These codes are the shell's own, not ordinary Windows errors.
+        Ok(_) => Outcome::Failed(io::Error::other(format!(
+            "Windows refused, with shell code {code:#x}"
+        ))),
+    }
+}
+
+/// Moves a file or folder found by scanning `root` to the Recycle Bin. Where
+/// Windows would have to delete it for good instead, it asks the user first.
+///
+/// An error means it was refused here and nothing was touched.
 ///
 /// `owner` is the window that any such question belongs to, or 0 for none. This
 /// can take a long time, so call it away from the window's own thread.
 #[cfg(windows)]
-pub fn recycle(path: &Path, is_dir: bool, owner: isize) -> io::Result<Outcome> {
+pub fn recycle(root: &Path, path: &Path, is_dir: bool, owner: isize) -> io::Result<Outcome> {
     use std::os::windows::ffi::OsStrExt;
 
     use windows_sys::Win32::UI::Shell::{
@@ -81,7 +122,7 @@ pub fn recycle(path: &Path, is_dir: bool, owner: isize) -> io::Result<Outcome> {
     };
 
     check_path(path)?;
-    check_item(path, is_dir)?;
+    check_item(root, path, is_dir)?;
 
     // A list of paths, so it ends in two NULs.
     let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
@@ -99,20 +140,11 @@ pub fn recycle(path: &Path, is_dir: bool, owner: isize) -> io::Result<Outcome> {
     let code = unsafe { SHFileOperationW(&mut operation) };
     let aborted = operation.fAnyOperationsAborted != 0;
 
-    // What is on the disk settles it, whatever the shell reports.
-    match std::fs::symlink_metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Outcome::Gone),
-        Err(error) => Err(error),
-        Ok(_) if aborted => Ok(Outcome::StillThere),
-        // These codes are the shell's own, not ordinary Windows errors.
-        Ok(_) => Err(io::Error::other(format!(
-            "Windows refused, with shell code {code:#x}"
-        ))),
-    }
+    Ok(settle(path, aborted, code))
 }
 
 #[cfg(not(windows))]
-pub fn recycle(_path: &Path, _is_dir: bool, _owner: isize) -> io::Result<Outcome> {
+pub fn recycle(_root: &Path, _path: &Path, _is_dir: bool, _owner: isize) -> io::Result<Outcome> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "only supported on Windows",
@@ -170,10 +202,49 @@ mod tests {
     #[test]
     fn refuses_something_that_changed_kind() {
         let here = std::env::temp_dir();
+        let root = here.parent().unwrap();
 
-        assert!(check_item(&here, true).is_ok());
-        assert!(check_item(&here, false).is_err());
-        assert!(check_item(&here.join("treeline-no-such-item"), false).is_err());
+        assert!(check_item(root, &here, true).is_ok());
+        assert!(check_item(root, &here, false).is_err());
+        assert!(check_item(&here, &here.join("treeline-no-such-item"), false).is_err());
+    }
+
+    #[test]
+    fn refuses_to_reach_through_a_folder_that_became_a_link() {
+        let root = std::env::temp_dir().join(format!("treeline-link-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("real")).unwrap();
+        std::fs::write(root.join("real/file"), "x").unwrap();
+        // A junction needs no special rights, unlike a symlink.
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(root.join("link"))
+            .arg(root.join("real"))
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+
+        let direct = check_item(&root, &root.join("real").join("file"), false);
+        let through = check_item(&root, &root.join("link").join("file"), false);
+        // The root may itself be a link.
+        let from_link = check_item(&root.join("link"), &root.join("link").join("file"), false);
+        std::fs::remove_dir(root.join("link")).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(made.success());
+        assert!(direct.is_ok());
+        assert!(through.is_err());
+        assert!(from_link.is_ok());
+    }
+
+    #[test]
+    fn only_calls_it_gone_while_its_folder_is_still_there() {
+        let missing = std::env::temp_dir().join("treeline-no-such-item");
+
+        assert!(matches!(settle(&missing, false, 0), Outcome::Gone));
+        assert!(matches!(
+            settle(&missing.join("inside"), false, 0),
+            Outcome::Failed(_)
+        ));
     }
 
     /// Leaves a small file in the real Recycle Bin, so it only runs on request.
@@ -185,7 +256,9 @@ mod tests {
         let path = std::env::temp_dir().join(name);
         std::fs::write(&path, "safe to delete").unwrap();
 
-        assert_eq!(recycle(&path, false, 0).unwrap(), Outcome::Gone);
+        let outcome = recycle(&std::env::temp_dir(), &path, false, 0).unwrap();
+
+        assert!(matches!(outcome, Outcome::Gone), "{outcome:?}");
         assert!(!path.exists());
     }
 }

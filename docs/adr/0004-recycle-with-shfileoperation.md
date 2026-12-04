@@ -18,8 +18,9 @@ that Windows asks before destroying anything it cannot recycle.
 
 Before calling it, treeline refuses paths that Windows might read as naming
 something else (relative or `\\?\` paths, wildcards, names ending in a dot or
-space), whole drives and shares, paths too long for the shell, and items that are
-no longer the kind of thing that was scanned.
+space), whole drives and shares, paths too long for the shell, items that are no
+longer the kind of thing that was scanned, and items now reached through a link
+below the scanned folder.
 
 ## Alternatives considered
 

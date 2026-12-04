@@ -26,6 +26,8 @@ const BAR_WIDTH: f32 = 140.0;
 const INDENT: f32 = 18.0;
 const ARROW_SIZE: f32 = 8.0;
 const DIALOG_WIDTH: f32 = 420.0;
+/// What to do after a move that may have got part of the way.
+const PARTLY: &str = "If part of it has gone, scan again to update the sizes.";
 
 fn main() -> eframe::Result {
     let first = std::env::args_os().nth(1).map(PathBuf::from);
@@ -75,6 +77,8 @@ struct App {
 struct Removal {
     id: Id,
     name: String,
+    /// The user asked to close the window, which waits until this is over.
+    closing: bool,
     /// What happened, and how full the drive was afterwards.
     result: mpsc::Receiver<(io::Result<Outcome>, Option<Space>)>,
 }
@@ -154,18 +158,19 @@ impl App {
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let outcome = recycle::recycle(&path, is_dir, owner);
+            let outcome = recycle::recycle(&root, &path, is_dir, owner);
             let _ = sender.send((outcome, disk::space(&root).ok()));
             ctx.request_repaint();
         });
         self.removal = Some(Removal {
             id,
             name,
+            closing: false,
             result: receiver,
         });
     }
 
-    fn receive_removal(&mut self) {
+    fn receive_removal(&mut self, ctx: &egui::Context) {
         let Some(removal) = &self.removal else {
             return;
         };
@@ -173,7 +178,10 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => return,
             received => received.ok(),
         };
-        let Some(Removal { id, name, .. }) = self.removal.take() else {
+        let Some(Removal {
+            id, name, closing, ..
+        }) = self.removal.take()
+        else {
             return;
         };
         let State::Done(tree) = &mut self.state else {
@@ -185,17 +193,34 @@ impl App {
                 match outcome {
                     Ok(Outcome::Gone) => {
                         tree.remove(&id);
+                        if closing {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
                         return;
                     }
-                    Ok(Outcome::StillThere) => format!("{name} was not removed."),
+                    Ok(Outcome::StillThere) => format!("{name} was not removed. {PARTLY}"),
+                    Ok(Outcome::Failed(error)) => {
+                        format!("Cannot recycle {name}: {error}. {PARTLY}")
+                    }
+                    // Refused before anything was touched.
                     Err(error) => format!("Cannot recycle {name}: {error}."),
                 }
             }
-            None => format!("Recycling {name} stopped unexpectedly."),
+            None => format!("Recycling {name} stopped unexpectedly. {PARTLY}"),
         };
-        self.notice = Some(format!(
-            "{problem} If part of it has gone, scan again to update the sizes."
-        ));
+        // The window stays open, even if asked to close, so this can be read.
+        self.notice = Some(problem);
+    }
+
+    /// Holds the window open while a move is under way.
+    fn delay_closing(&mut self, ctx: &egui::Context) {
+        if let Some(removal) = &mut self.removal {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                removal.closing = true;
+                ctx.request_repaint();
+            }
+        }
     }
 
     /// Shows the question or the wait that belongs to recycling, if either is due.
@@ -206,11 +231,10 @@ impl App {
                     ui.spinner();
                     ui.label(format!("Moving {} to the Recycle Bin…", removal.name));
                 });
+                if removal.closing {
+                    ui.label("The window will close once the move has succeeded.");
+                }
             });
-            // Closing now would leave the move half done.
-            if ctx.input(|i| i.viewport().close_requested()) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            }
             return;
         }
         let (Some(id), State::Done(tree)) = (&self.asking, &self.state) else {
@@ -225,9 +249,12 @@ impl App {
             ui.label(tree.path(id).display().to_string());
             let size = format_size(entry.totals.bytes);
             ui.label(if entry.is_dir {
-                format!("A folder holding {size} in {} files.", entry.totals.files)
+                format!(
+                    "A folder that held {size} in {} files when scanned. Anything added since goes too.",
+                    entry.totals.files
+                )
             } else {
-                format!("A file of {size}.")
+                format!("A file that was {size} when scanned.")
             });
             if entry.incomplete {
                 ui.label("Parts of it could not be read, so there is more than shown.");
@@ -506,9 +533,14 @@ fn arrow(ui: &mut egui::Ui, height: f32, entry: &Entry, expanded: bool) -> bool 
 }
 
 impl eframe::App for App {
+    // Unlike `ui`, this also runs while the window is minimized.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.receive_removal(ctx);
+        self.delay_closing(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.receive();
-        self.receive_removal();
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, frame));
         egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
         egui::CentralPanel::default().show(ui, |ui| self.contents(ui));
