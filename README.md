@@ -1,10 +1,13 @@
 # treeline
 
-A command-line tool that shows which files and folders are using your disk space.
+A command-line tool and a window that show which files and folders are using your
+disk space.
 
 ## Stack
 
-- Rust, standard library only
+- Rust. The library and command-line tool use only the standard library
+- [egui](https://github.com/emilk/egui) for the window, in the separate
+  `treeline-gui` crate under `gui/`
 
 ## Setup
 
@@ -21,10 +24,19 @@ followed. Hard-linked files are counted once per link. Folders marked
 Folders are listed in parallel. If a spinning disk scans slowly, try
 `--threads 1`.
 
+To open the window instead, optionally scanning a folder straight away:
+
+```bash
+cargo run --release -p treeline-gui -- <PATH>
+```
+
+Click an arrow or double-click a name to open a folder. Right-click an entry to
+show it in Explorer or copy its path.
+
 ## Testing
 
 ```bash
-cargo test
+cargo test --workspace
 ```
 
 ## License

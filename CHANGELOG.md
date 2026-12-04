@@ -14,6 +14,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   within each folder, and the rest are summed on one line.
 - Folders whose totals are missing unreadable content are marked `(incomplete)`.
 - Folders are listed in parallel; `--threads N` sets how many at once.
+- `treeline-gui`, a window with an expandable tree, size bars, and Explorer and
+  copy-path actions.
 
 ### Changed
 
