@@ -17,6 +17,17 @@ impl PathField {
         self.picked = Some(path);
     }
 
+    /// Takes a folder named on the command line.
+    pub fn argument(&mut self, path: PathBuf) {
+        // Windows PowerShell turns the end of `"C:older\"` into a quote, which
+        // no Windows name can contain.
+        let path = match path.to_str().and_then(|text| text.strip_suffix('"')) {
+            Some(rest) => PathBuf::from(rest),
+            None => path,
+        };
+        self.pick(path);
+    }
+
     pub fn edited(&mut self) {
         self.picked = None;
     }
@@ -80,6 +91,20 @@ mod tests {
         assert_eq!(typed("C:"), Some(PathBuf::from(r"C:\")));
         assert_eq!(typed(r#""d:""#), Some(PathBuf::from(r"d:\")));
         assert_eq!(typed(r"C:\Users"), Some(PathBuf::from(r"C:\Users")));
+    }
+
+    #[test]
+    fn drops_the_quote_a_shell_leaves_on_an_argument() {
+        let passed = |text: &str| {
+            let mut field = PathField::default();
+            field.argument(text.into());
+            field.target()
+        };
+
+        let expected = Some(PathBuf::from(r"C:\Program Files"));
+        assert_eq!(passed(r#"C:\Program Files""#), expected);
+        assert_eq!(passed(r"C:\Program Files"), expected);
+        assert_eq!(passed(r#"C:""#), Some(PathBuf::from(r"C:\")));
     }
 
     #[test]

@@ -32,7 +32,7 @@ fn main() -> eframe::Result {
         Box::new(move |creation| {
             let mut app = App::default();
             if let Some(path) = first {
-                app.path.pick(path);
+                app.path.argument(path);
                 app.start(&creation.egui_ctx);
             }
             Ok(Box::new(app))
