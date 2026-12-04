@@ -59,6 +59,10 @@ fn main() -> ExitCode {
         Ok(report) => report,
         Err(error) => {
             eprintln!("treeline: cannot read {}: {error}", args.root.display());
+            // Windows names cannot contain quotes, so one here came from the shell.
+            if cfg!(windows) && args.root.to_string_lossy().contains('"') {
+                eprintln!("hint: remove the trailing '\\' from the quoted path");
+            }
             return ExitCode::FAILURE;
         }
     };
@@ -103,6 +107,18 @@ fn write_report(out: &mut impl Write, report: &Report, top: usize) -> io::Result
     out.flush()
 }
 
+/// Turns the result of writing to stdout into an exit code. A reader that
+/// stops early, such as `head`, is not a failure.
+fn finish(written: io::Result<()>) -> ExitCode {
+    match written {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+            eprintln!("treeline: cannot write output: {error}");
+            ExitCode::FAILURE
+        }
+        _ => ExitCode::SUCCESS,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,17 +138,5 @@ mod tests {
     #[test]
     fn dash_argument_without_double_dash_is_an_unknown_option() {
         assert!(parse(&["-old"]).is_err());
-    }
-}
-
-/// Turns the result of writing to stdout into an exit code. A reader that
-/// stops early, such as `head`, is not a failure.
-fn finish(written: io::Result<()>) -> ExitCode {
-    match written {
-        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
-            eprintln!("treeline: cannot write output: {error}");
-            ExitCode::FAILURE
-        }
-        _ => ExitCode::SUCCESS,
     }
 }
