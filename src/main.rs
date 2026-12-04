@@ -1,7 +1,8 @@
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use treeline::{format_size, scan};
+use treeline::{format_size, scan, Report};
 
 const USAGE: &str = "Usage: treeline [PATH] [--top N]
 
@@ -42,8 +43,7 @@ fn main() -> ExitCode {
     let args = match parse_args(std::env::args_os().skip(1)) {
         Ok(Some(args)) => args,
         Ok(None) => {
-            println!("{USAGE}");
-            return ExitCode::SUCCESS;
+            return finish(writeln!(io::stdout(), "{USAGE}"));
         }
         Err(message) => {
             eprintln!("treeline: {message}\n\n{USAGE}");
@@ -59,26 +59,7 @@ fn main() -> ExitCode {
         }
     };
 
-    for entry in report.entries.iter().take(args.top) {
-        let share = if report.totals.bytes == 0 {
-            0.0
-        } else {
-            entry.totals.bytes as f64 * 100.0 / report.totals.bytes as f64
-        };
-        let name = entry.path.file_name().unwrap_or(entry.path.as_os_str());
-        let suffix = if entry.is_dir { "\\" } else { "" };
-        println!(
-            "{:>10}  {share:5.1}%  {}{suffix}",
-            format_size(entry.totals.bytes),
-            name.to_string_lossy()
-        );
-    }
-    println!(
-        "\nTotal: {} ({} bytes) in {} files",
-        format_size(report.totals.bytes),
-        report.totals.bytes,
-        report.totals.files
-    );
+    let written = write_report(&mut io::stdout().lock(), &report, args.top);
 
     if !report.skipped.is_empty() {
         eprintln!(
@@ -89,5 +70,43 @@ fn main() -> ExitCode {
             eprintln!("  {}: {}", skipped.path.display(), skipped.error);
         }
     }
-    ExitCode::SUCCESS
+    finish(written)
+}
+
+fn write_report(out: &mut impl Write, report: &Report, top: usize) -> io::Result<()> {
+    for entry in report.entries.iter().take(top) {
+        let share = if report.totals.bytes == 0 {
+            0.0
+        } else {
+            entry.totals.bytes as f64 * 100.0 / report.totals.bytes as f64
+        };
+        let name = entry.path.file_name().unwrap_or(entry.path.as_os_str());
+        let suffix = if entry.is_dir { "\\" } else { "" };
+        writeln!(
+            out,
+            "{:>10}  {share:5.1}%  {}{suffix}",
+            format_size(entry.totals.bytes),
+            name.to_string_lossy()
+        )?;
+    }
+    writeln!(
+        out,
+        "\nTotal: {} ({} bytes) in {} files",
+        format_size(report.totals.bytes),
+        report.totals.bytes,
+        report.totals.files
+    )?;
+    out.flush()
+}
+
+/// Turns the result of writing to stdout into an exit code. A reader that
+/// stops early, such as `head`, is not a failure.
+fn finish(written: io::Result<()>) -> ExitCode {
+    match written {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+            eprintln!("treeline: cannot write output: {error}");
+            ExitCode::FAILURE
+        }
+        _ => ExitCode::SUCCESS,
+    }
 }
