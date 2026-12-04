@@ -25,11 +25,9 @@ commit-msg:
 pre-commit:
   parallel: true
   commands:
-    # Add a language-specific lint/format command here, e.g.:
-    #   lint:
-    #     glob: "*.py"
-    #     run: uv run ruff check --fix {staged_files}
-    #     stage_fixed: true
+    format:
+      glob: "*.rs"
+      run: cargo fmt --all -- --check
 
     # Treat this repo as public: no secrets committed, ever — not "temporarily",
     # not in a branch you plan to squash.
