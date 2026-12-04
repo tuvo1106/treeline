@@ -189,7 +189,7 @@ impl App {
 fn rows(ui: &mut egui::Ui, tree: &Tree) -> Option<Action> {
     let mut action = None;
     let height = ui.spacing().interact_size.y;
-    egui::ScrollArea::vertical().auto_shrink(false).show_rows(
+    egui::ScrollArea::both().auto_shrink(false).show_rows(
         ui,
         height,
         tree.rows().len(),
@@ -240,7 +240,8 @@ fn row(ui: &mut egui::Ui, tree: &Tree, id: &Id, height: f32) -> Option<Action> {
         }
         let label = ui.add(
             egui::Label::new(name)
-                .truncate()
+                // Long or deeply indented names scroll sideways into view.
+                .extend()
                 .selectable(false)
                 .sense(egui::Sense::click()),
         );
