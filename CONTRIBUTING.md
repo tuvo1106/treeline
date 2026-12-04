@@ -42,6 +42,13 @@ cargo test --workspace
 One test moves a small temporary file to your real Recycle Bin, so it is skipped
 unless asked for with `cargo test --workspace -- --ignored`.
 
+## Debugging
+
+To keep `target/` small, development builds carry only file names and line numbers
+for treeline's own code, and nothing for dependencies. To step through code and
+inspect variables, set `debug = true` under `[profile.dev]` in `Cargo.toml` while
+you work. `cargo clean` frees the space `target/` takes.
+
 ## Commit messages
 
 [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): subject`, imperative, ≤72 chars.
