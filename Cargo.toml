@@ -11,3 +11,11 @@ publish = false
 
 [workspace]
 members = ["gui"]
+
+# Keeps `target/` small. Panics and backtraces in treeline's own code still name
+# the file and line, but a debugger cannot show variables.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
