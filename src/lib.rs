@@ -2,7 +2,9 @@
 
 use std::ffi::OsString;
 use std::io;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 mod walk;
 
@@ -42,6 +44,40 @@ pub struct Report {
     pub entries: Vec<Entry>,
     pub totals: Totals,
     pub skipped: Vec<Skipped>,
+}
+
+/// Watches a running scan from another thread, and can stop it.
+#[derive(Debug, Default)]
+pub struct Monitor {
+    files: AtomicU64,
+    bytes: AtomicU64,
+    cancelled: AtomicBool,
+}
+
+impl Monitor {
+    /// Files counted so far.
+    pub fn files(&self) -> u64 {
+        self.files.load(Ordering::Relaxed)
+    }
+
+    /// Bytes counted so far.
+    pub fn bytes(&self) -> u64 {
+        self.bytes.load(Ordering::Relaxed)
+    }
+
+    /// Asks the scan to stop. It notices once the next folder has been listed.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn count(&self, files: u64, bytes: u64) {
+        self.files.fetch_add(files, Ordering::Relaxed);
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
 }
 
 /// An entry being built, and where it hangs in the tree.
@@ -91,6 +127,18 @@ pub fn default_threads() -> usize {
 /// Fails only if `root` itself cannot be listed. Anything unreadable further
 /// down is recorded in [`Report::skipped`], ordered by path.
 pub fn scan(root: &Path, depth: usize, threads: usize) -> io::Result<Report> {
+    let report = scan_with(root, depth, threads, &Monitor::default())?;
+    Ok(report.expect("nothing else can cancel this scan"))
+}
+
+/// [`scan`], reporting progress to `monitor` as it goes. Returns `None` if the
+/// scan was cancelled through it.
+pub fn scan_with(
+    root: &Path,
+    depth: usize,
+    threads: usize,
+    monitor: &Monitor,
+) -> io::Result<Option<Report>> {
     let mut tree = Tree {
         depth: depth.clamp(1, MAX_DEPTH),
         ..Tree::default()
@@ -101,17 +149,27 @@ pub fn scan(root: &Path, depth: usize, threads: usize) -> io::Result<Report> {
     };
     // The root is listed here so that its error can be returned.
     let listing = walk::list(root)?;
-    let first = tree.add(root, top, Ok(listing));
+    let first = tree.add(root, top, Ok(listing), monitor);
     walk::walk(first, threads.clamp(1, MAX_THREADS), |job, listing| {
-        tree.add(&job.path, job.context, listing)
+        if monitor.is_cancelled() {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(tree.add(&job.path, job.context, listing, monitor))
     });
-    Ok(tree.finish())
+    Ok((!monitor.is_cancelled()).then(|| tree.finish()))
 }
 
 impl Tree {
     /// Records one folder's listing and returns the folders found in it.
-    fn add(&mut self, dir: &Path, place: Place, listing: Listing) -> Vec<Job<Place>> {
+    fn add(
+        &mut self,
+        dir: &Path,
+        place: Place,
+        listing: Listing,
+        monitor: &Monitor,
+    ) -> Vec<Job<Place>> {
         let mut found = Vec::new();
+        let (mut files, mut bytes) = (0, 0);
         let children = match listing {
             Ok(children) => children,
             Err(error) => {
@@ -166,8 +224,11 @@ impl Tree {
                 };
                 totals.bytes += child.len;
                 totals.files += 1;
+                files += 1;
+                bytes += child.len;
             }
         }
+        monitor.count(files, bytes);
         found
     }
 
@@ -291,6 +352,29 @@ mod tests {
         assert_eq!(deeper.totals.files, 2);
         assert!(deeper.children.is_empty());
         assert_eq!(big.children[1].totals.bytes, 100);
+    }
+
+    #[test]
+    fn the_monitor_ends_with_the_totals() {
+        let dir = TempDir::new("progress");
+        dir.file("a.bin", 10);
+        dir.file("deep/er/still/b.bin", 20);
+        let monitor = Monitor::default();
+
+        let report = scan_with(&dir.0, 1, 4, &monitor).unwrap().unwrap();
+
+        assert_eq!(monitor.files(), report.totals.files);
+        assert_eq!(monitor.bytes(), 30);
+    }
+
+    #[test]
+    fn a_cancelled_scan_returns_no_report() {
+        let dir = TempDir::new("cancel");
+        dir.file("sub/a.bin", 10);
+        let monitor = Monitor::default();
+        monitor.cancel();
+
+        assert!(scan_with(&dir.0, 1, 4, &monitor).unwrap().is_none());
     }
 
     #[test]
