@@ -4,6 +4,7 @@
 mod disk;
 mod explorer;
 mod input;
+mod recycle;
 mod tree;
 
 use std::path::PathBuf;
