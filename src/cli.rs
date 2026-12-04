@@ -7,8 +7,8 @@ use treeline::MAX_DEPTH;
 
 pub const USAGE: &str = "Usage: treeline [PATH] [--depth N] [--top N]
 
-Shows the largest files and folders directly inside PATH (default: .).
-  --depth N   levels of folders to show (default: 1)
+Shows the largest files and folders under PATH (default: .).
+  --depth N   levels below PATH to show, 1 to 256 (default: 1)
   --top N     number of entries to show in each folder (default: 20)
   --          treat what follows as PATH, even if it starts with '-'
   -h, --help  show this help";
