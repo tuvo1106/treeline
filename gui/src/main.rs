@@ -9,13 +9,14 @@ use std::sync::mpsc;
 use std::thread;
 
 use eframe::egui;
-use treeline::{default_threads, format_size, scan, MAX_DEPTH};
+use treeline::{default_threads, format_size, scan, Entry, MAX_DEPTH};
 
 use tree::{Id, Tree};
 
 const SIZE_WIDTH: f32 = 80.0;
 const BAR_WIDTH: f32 = 140.0;
 const INDENT: f32 = 18.0;
+const ARROW_SIZE: f32 = 12.0;
 
 fn main() -> eframe::Result {
     let first = std::env::args_os().nth(1).map(PathBuf::from);
@@ -224,14 +225,7 @@ fn row(ui: &mut egui::Ui, tree: &Tree, id: &Id, height: f32) -> Option<Action> {
         );
         ui.add_space(INDENT * (id.len() - 1) as f32);
 
-        let arrow = if entry.children.is_empty() {
-            ""
-        } else if tree.is_expanded(id) {
-            "⏷"
-        } else {
-            "⏵"
-        };
-        let arrow = ui.add_sized([INDENT, height], egui::Button::new(arrow).frame(false));
+        let toggled = arrow(ui, height, entry, tree.is_expanded(id));
 
         let mut name = entry.name.to_string_lossy().into_owned();
         if entry.is_dir {
@@ -247,7 +241,7 @@ fn row(ui: &mut egui::Ui, tree: &Tree, id: &Id, height: f32) -> Option<Action> {
                 .sense(egui::Sense::click()),
         );
 
-        if arrow.clicked() || label.double_clicked() {
+        if toggled || label.double_clicked() {
             action = Some(Action::Toggle(id.clone()));
         }
         label.context_menu(|ui| {
@@ -267,6 +261,25 @@ fn row(ui: &mut egui::Ui, tree: &Tree, id: &Id, height: f32) -> Option<Action> {
         });
     });
     action
+}
+
+/// The open or closed triangle beside anything that has children, and blank space
+/// beside everything else. Returns whether it was clicked.
+fn arrow(ui: &mut egui::Ui, height: f32, entry: &Entry, expanded: bool) -> bool {
+    let size = egui::vec2(INDENT, height);
+    if entry.children.is_empty() {
+        ui.allocate_exact_size(size, egui::Sense::hover());
+        return false;
+    }
+    let (area, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    // Painted rather than typed, so it does not depend on the font having it.
+    let icon = response.clone().with_new_rect(egui::Rect::from_center_size(
+        area.center(),
+        egui::Vec2::splat(ARROW_SIZE),
+    ));
+    let openness = if expanded { 1.0 } else { 0.0 };
+    egui::collapsing_header::paint_default_icon(ui, openness, &icon);
+    response.clicked()
 }
 
 impl eframe::App for App {
