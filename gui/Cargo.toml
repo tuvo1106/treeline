@@ -1,0 +1,12 @@
+[package]
+name = "treeline-gui"
+version = "0.1.0"
+edition = "2021"
+description = "Window for browsing disk usage with treeline."
+license = "MIT"
+publish = false
+
+[dependencies]
+eframe = "0.38.0"
+rfd = "0.18.0"
+treeline = { path = ".." }
