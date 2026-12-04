@@ -10,6 +10,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Command-line scanner that lists the largest files and folders in a directory.
+- `--depth N` shows a tree of folders; `--top` applies within each folder.
 
 ### Changed
 
