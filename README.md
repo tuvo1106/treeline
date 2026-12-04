@@ -11,11 +11,12 @@ A command-line tool that shows which files and folders are using your disk space
 Install [rustup](https://rustup.rs) and, on Windows, the Microsoft C++ build tools. Then:
 
 ```bash
-cargo run --release -- <PATH> --top 20
+cargo run --release -- <PATH> --depth 2 --top 20
 ```
 
 Sizes are logical file sizes, not size on disk. Symlinks and junctions are not
-followed. Hard-linked files are counted once per link.
+followed. Hard-linked files are counted once per link. Folders marked
+`(incomplete)` contain something that could not be read.
 
 ## Testing
 
