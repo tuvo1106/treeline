@@ -8,6 +8,9 @@ use std::path::Path;
 pub fn show(path: &Path, is_dir: bool) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
 
+    // Explorer opens somewhere else, without complaint, if the path has gone.
+    std::fs::symlink_metadata(path)?;
+
     let select = if is_dir { "" } else { "/select," };
     // Explorer does its own argument parsing, so the quoting has to be exact.
     // Windows names cannot contain quotes.
@@ -23,4 +26,16 @@ pub fn show(_path: &Path, _is_dir: bool) -> io::Result<()> {
         io::ErrorKind::Unsupported,
         "only supported on Windows",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_path_is_an_error() {
+        let missing = std::env::temp_dir().join("treeline-no-such-item");
+
+        assert!(show(&missing, true).is_err());
+    }
 }
