@@ -3,6 +3,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use treeline::MAX_DEPTH;
+
 pub const USAGE: &str = "Usage: treeline [PATH] [--depth N] [--top N]
 
 Shows the largest files and folders directly inside PATH (default: .).
@@ -32,8 +34,8 @@ pub fn parse_args(mut raw: impl Iterator<Item = OsString>) -> Result<Option<Args
                 depth = raw
                     .next()
                     .and_then(|v| v.to_str()?.parse().ok())
-                    .filter(|&n| n > 0)
-                    .ok_or("--depth needs a number of 1 or more")?;
+                    .filter(|n| (1..=MAX_DEPTH).contains(n))
+                    .ok_or_else(|| format!("--depth needs a number from 1 to {MAX_DEPTH}"))?;
             }
             Some("--top") => {
                 top = raw
@@ -70,10 +72,12 @@ mod tests {
     }
 
     #[test]
-    fn depth_defaults_to_one_and_rejects_zero() {
+    fn depth_defaults_to_one_and_has_limits() {
         assert_eq!(parse(&[]).unwrap().unwrap().depth, 1);
         assert_eq!(parse(&["--depth", "3"]).unwrap().unwrap().depth, 3);
         assert!(parse(&["--depth", "0"]).is_err());
+        assert!(parse(&["--depth", "256"]).is_ok());
+        assert!(parse(&["--depth", "257"]).is_err());
     }
 
     #[test]

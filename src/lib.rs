@@ -53,14 +53,19 @@ struct Pending {
     level: usize,
 }
 
-/// Scans `root`, keeping entries down to `depth` levels below it (at least 1).
+/// The most levels of entries [`scan`] will keep. Printing and dropping the tree
+/// recurse once per level, so it has to stay well within the stack.
+pub const MAX_DEPTH: usize = 256;
+
+/// Scans `root`, keeping entries down to `depth` levels below it, between 1 and
+/// [`MAX_DEPTH`].
 /// Totals always cover everything, however deep. Symlinks and junctions below
 /// `root` are never followed.
 ///
 /// Fails only if `root` itself cannot be listed. Anything unreadable further
 /// down is recorded in [`Report::skipped`].
 pub fn scan(root: &Path, depth: usize) -> io::Result<Report> {
-    let depth = depth.max(1);
+    let depth = depth.clamp(1, MAX_DEPTH);
     let mut report = Report::default();
     let mut nodes: Vec<Node> = Vec::new();
     // An explicit stack, so that deep trees cannot overflow the call stack.
