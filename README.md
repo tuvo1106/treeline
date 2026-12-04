@@ -1,7 +1,8 @@
 # treeline
 
 A command-line tool and a window that show which files and folders are using your
-disk space.
+disk space. For Windows only; Linux and macOS are
+[not supported](docs/adr/0005-windows-only.md).
 
 ## Stack
 
@@ -11,7 +12,7 @@ disk space.
 
 ## Setup
 
-Install [rustup](https://rustup.rs) and, on Windows, the Microsoft C++ build tools. Then:
+Install [rustup](https://rustup.rs) and the Microsoft C++ build tools. Then:
 
 ```bash
 cargo run --release -- <PATH> --depth 2 --top 20
