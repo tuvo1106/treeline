@@ -27,10 +27,14 @@ pub(crate) struct Job<T> {
     pub context: T,
 }
 
-/// Lists one folder, leaving out symlinks and junctions.
-pub(crate) fn list(dir: &Path) -> Listing {
+/// Lists one folder, leaving out symlinks and junctions. `stop` is asked before
+/// each entry, and the listing is cut short once it says yes.
+pub(crate) fn list(dir: &Path, stop: &dyn Fn() -> bool) -> Listing {
     let mut children = Vec::new();
     for item in fs::read_dir(dir)? {
+        if stop() {
+            break;
+        }
         let item = match item {
             Ok(item) => item,
             Err(error) => {
@@ -109,13 +113,15 @@ impl<T> Drop for CloseOnDrop<'_, T> {
 /// Lists the `first` folders and every folder `visit` asks for in turn, on
 /// `threads` workers. `visit` runs on the calling thread, one listing at a
 /// time, and always sees a folder before anything found inside it. Returning
-/// [`ControlFlow::Break`] from it leaves the remaining folders unlisted.
+/// [`ControlFlow::Break`] from it leaves the remaining folders unlisted. `stop`
+/// is passed on to [`list`].
 pub(crate) fn walk<T: Send>(
     first: Vec<Job<T>>,
     threads: usize,
+    stop: impl Fn() -> bool + Sync,
     visit: impl FnMut(Job<T>, Listing) -> ControlFlow<(), Vec<Job<T>>>,
 ) {
-    walk_with(list, first, threads, visit);
+    walk_with(|dir| list(dir, &stop), first, threads, visit);
 }
 
 /// [`walk`], with the function that lists a folder passed in. A panic in it is

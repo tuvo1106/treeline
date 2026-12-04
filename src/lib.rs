@@ -47,6 +47,9 @@ pub struct Report {
 }
 
 /// Watches a running scan from another thread, and can stop it.
+///
+/// Use a new one for each scan. The counts are never reset, and a cancelled
+/// monitor stays cancelled.
 #[derive(Debug, Default)]
 pub struct Monitor {
     files: AtomicU64,
@@ -65,7 +68,8 @@ impl Monitor {
         self.bytes.load(Ordering::Relaxed)
     }
 
-    /// Asks the scan to stop. It notices once the next folder has been listed.
+    /// Asks the scan to stop. Folders being listed are abandoned at their next
+    /// entry, though a call that Windows has yet to answer cannot be interrupted.
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
@@ -132,7 +136,7 @@ pub fn scan(root: &Path, depth: usize, threads: usize) -> io::Result<Report> {
 }
 
 /// [`scan`], reporting progress to `monitor` as it goes. Returns `None` if the
-/// scan was cancelled through it.
+/// scan was cancelled through it. `monitor` should not have been used before.
 pub fn scan_with(
     root: &Path,
     depth: usize,
@@ -148,14 +152,21 @@ pub fn scan_with(
         level: 0,
     };
     // The root is listed here so that its error can be returned.
-    let listing = walk::list(root)?;
+    let stop = || monitor.is_cancelled();
+    let listing = walk::list(root, &stop)?;
     let first = tree.add(root, top, Ok(listing), monitor);
-    walk::walk(first, threads.clamp(1, MAX_THREADS), |job, listing| {
-        if monitor.is_cancelled() {
-            return ControlFlow::Break(());
-        }
-        ControlFlow::Continue(tree.add(&job.path, job.context, listing, monitor))
-    });
+    walk::walk(
+        first,
+        threads.clamp(1, MAX_THREADS),
+        stop,
+        |job, listing| {
+            // Checked first, because a cancelled listing may be cut short.
+            if monitor.is_cancelled() {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(tree.add(&job.path, job.context, listing, monitor))
+        },
+    );
     Ok((!monitor.is_cancelled()).then(|| tree.finish()))
 }
 
@@ -375,6 +386,20 @@ mod tests {
         monitor.cancel();
 
         assert!(scan_with(&dir.0, 1, 4, &monitor).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_listing_stops_part_way_when_asked() {
+        let dir = TempDir::new("part-way");
+        for file in ["a", "b", "c", "d"] {
+            dir.file(file, 1);
+        }
+        let asked = AtomicU64::new(0);
+
+        // Says to stop from the third entry on.
+        let listing = walk::list(&dir.0, &|| asked.fetch_add(1, Ordering::Relaxed) >= 2);
+
+        assert_eq!(listing.unwrap().len(), 2);
     }
 
     #[test]
