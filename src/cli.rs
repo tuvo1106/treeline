@@ -3,13 +3,14 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use treeline::MAX_DEPTH;
+use treeline::{MAX_DEPTH, MAX_THREADS};
 
-pub const USAGE: &str = "Usage: treeline [PATH] [--depth N] [--top N]
+pub const USAGE: &str = "Usage: treeline [PATH] [--depth N] [--top N] [--threads N]
 
 Shows the largest files and folders under PATH (default: .).
   --depth N   levels below PATH to show, 1 to 256 (default: 1)
   --top N     number of entries to show in each folder (default: 20)
+  --threads N folders to list at once, 1 to 256 (default: one per CPU)
   --          treat what follows as PATH, even if it starts with '-'
   -h, --help  show this help";
 
@@ -17,6 +18,7 @@ pub struct Args {
     pub root: PathBuf,
     pub depth: usize,
     pub top: usize,
+    pub threads: usize,
 }
 
 /// Returns `None` when help was requested.
@@ -24,6 +26,7 @@ pub fn parse_args(mut raw: impl Iterator<Item = OsString>) -> Result<Option<Args
     let mut root = None;
     let mut depth = 1;
     let mut top = 20;
+    let mut threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let mut options_done = false;
     while let Some(arg) = raw.next() {
         // After `--`, nothing is read as an option.
@@ -36,6 +39,13 @@ pub fn parse_args(mut raw: impl Iterator<Item = OsString>) -> Result<Option<Args
                     .and_then(|v| v.to_str()?.parse().ok())
                     .filter(|n| (1..=MAX_DEPTH).contains(n))
                     .ok_or_else(|| format!("--depth needs a number from 1 to {MAX_DEPTH}"))?;
+            }
+            Some("--threads") => {
+                threads = raw
+                    .next()
+                    .and_then(|v| v.to_str()?.parse().ok())
+                    .filter(|n| (1..=MAX_THREADS).contains(n))
+                    .ok_or_else(|| format!("--threads needs a number from 1 to {MAX_THREADS}"))?;
             }
             Some("--top") => {
                 top = raw
@@ -52,6 +62,7 @@ pub fn parse_args(mut raw: impl Iterator<Item = OsString>) -> Result<Option<Args
         root: root.unwrap_or_else(|| PathBuf::from(".")),
         depth,
         top,
+        threads,
     }))
 }
 
@@ -78,6 +89,13 @@ mod tests {
         assert!(parse(&["--depth", "0"]).is_err());
         assert!(parse(&["--depth", "256"]).is_ok());
         assert!(parse(&["--depth", "257"]).is_err());
+    }
+
+    #[test]
+    fn threads_must_be_in_range() {
+        assert_eq!(parse(&["--threads", "8"]).unwrap().unwrap().threads, 8);
+        assert!(parse(&["--threads", "0"]).is_err());
+        assert!(parse(&["--threads", "257"]).is_err());
     }
 
     #[test]
