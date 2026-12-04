@@ -30,6 +30,7 @@ To open the window instead, optionally scanning a folder straight away:
 cargo run --release -p treeline-gui -- <PATH>
 ```
 
+While a scan runs, the window counts what it has found, and **Stop** abandons it.
 The bottom bar shows how much space is free on the drive, as of the last scan.
 Click an arrow or double-click a name to open a folder. Right-click an entry to
 show it in Explorer or copy its path.

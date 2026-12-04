@@ -17,6 +17,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `treeline-gui`, a window with an expandable tree, size bars, and Explorer and
   copy-path actions.
 - The window shows the free and total space of the scanned drive.
+- The window shows a running count during a scan and has a **Stop** button.
 
 ### Changed
 
