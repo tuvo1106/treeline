@@ -3,8 +3,9 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Condvar, Mutex};
 use std::thread;
 
 use crate::Skipped;
@@ -56,48 +57,138 @@ pub(crate) fn list(dir: &Path) -> Listing {
     Ok(children)
 }
 
+/// Folders waiting for a worker. The newest is taken first, so the scan goes
+/// deep before it goes wide and fewer paths wait at once.
+struct Queue<T> {
+    /// The waiting jobs, and whether the queue has been closed.
+    state: Mutex<(Vec<Job<T>>, bool)>,
+    changed: Condvar,
+}
+
+impl<T> Queue<T> {
+    fn new() -> Self {
+        Queue {
+            state: Mutex::new((Vec::new(), false)),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn push(&self, job: Job<T>) {
+        self.state.lock().expect("job queue poisoned").0.push(job);
+        self.changed.notify_one();
+    }
+
+    /// Waits for a job. Returns `None` once the queue is closed.
+    fn pop(&self) -> Option<Job<T>> {
+        let state = self.state.lock().expect("job queue poisoned");
+        let mut state = self
+            .changed
+            .wait_while(state, |(jobs, closed)| jobs.is_empty() && !*closed)
+            .expect("job queue poisoned");
+        if state.1 {
+            None
+        } else {
+            state.0.pop()
+        }
+    }
+}
+
+/// Closes the queue when dropped, so that workers stop even if `visit` panics.
+struct CloseOnDrop<'a, T>(&'a Queue<T>);
+
+impl<T> Drop for CloseOnDrop<'_, T> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.state.lock() {
+            state.1 = true;
+        }
+        self.0.changed.notify_all();
+    }
+}
+
 /// Lists the `first` folders and every folder `visit` asks for in turn, on
 /// `threads` workers. `visit` runs on the calling thread, one listing at a
 /// time, and always sees a folder before anything found inside it.
 pub(crate) fn walk<T: Send>(
     first: Vec<Job<T>>,
     threads: usize,
+    visit: impl FnMut(Job<T>, Listing) -> Vec<Job<T>>,
+) {
+    walk_with(list, first, threads, visit);
+}
+
+/// [`walk`], with the function that lists a folder passed in. A panic in it is
+/// raised again on the calling thread.
+fn walk_with<T: Send>(
+    lister: impl Fn(&Path) -> Listing + Sync,
+    first: Vec<Job<T>>,
+    threads: usize,
     mut visit: impl FnMut(Job<T>, Listing) -> Vec<Job<T>>,
 ) {
-    let (job_tx, job_rx) = mpsc::channel::<Job<T>>();
+    let queue = Queue::new();
     let (done_tx, done_rx) = mpsc::channel();
-    let job_rx = Mutex::new(job_rx);
 
     thread::scope(|scope| {
+        let _close = CloseOnDrop(&queue);
         for _ in 0..threads.max(1) {
             let done_tx = done_tx.clone();
-            let job_rx = &job_rx;
-            scope.spawn(move || loop {
-                // The lock is released as soon as a job has been taken.
-                let next = job_rx.lock().expect("job queue poisoned").recv();
-                let Ok(job) = next else { break };
-                let listing = list(&job.path);
-                if done_tx.send((job, listing)).is_err() {
-                    break;
+            let (queue, lister) = (&queue, &lister);
+            scope.spawn(move || {
+                while let Some(job) = queue.pop() {
+                    // A lost result would leave the caller waiting for ever.
+                    let listing = panic::catch_unwind(AssertUnwindSafe(|| lister(&job.path)));
+                    if done_tx.send((job, listing)).is_err() {
+                        break;
+                    }
                 }
             });
         }
 
         let mut outstanding = 0usize;
-        let mut queue = first;
+        let mut found = first;
         loop {
-            for job in queue.drain(..) {
-                job_tx.send(job).expect("job queue closed");
+            for job in found.drain(..) {
+                queue.push(job);
                 outstanding += 1;
             }
             if outstanding == 0 {
                 break;
             }
-            let (job, listing) = done_rx.recv().expect("workers stopped early");
+            let (job, listing) = done_rx.recv().expect("result channel closed");
             outstanding -= 1;
-            queue = visit(job, listing);
+            match listing {
+                Ok(listing) => found = visit(job, listing),
+                Err(payload) => panic::resume_unwind(payload),
+            }
         }
-        // Closing the queue lets the workers finish.
-        drop(job_tx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(path: &str) -> Job<()> {
+        Job {
+            path: PathBuf::from(path),
+            context: (),
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "listing failed")]
+    fn a_panic_while_listing_reaches_the_caller() {
+        let lister = |_: &Path| -> Listing { panic!("listing failed") };
+
+        walk_with(lister, vec![job("a"), job("b")], 4, |_, _| Vec::new());
+    }
+
+    #[test]
+    #[should_panic(expected = "visit failed")]
+    fn a_panic_while_visiting_stops_the_workers() {
+        let lister = |_: &Path| -> Listing { Ok(Vec::new()) };
+
+        walk_with(lister, vec![job("a"), job("b")], 4, |_, _| {
+            panic!("visit failed")
+        });
+    }
 }
