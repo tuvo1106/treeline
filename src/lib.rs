@@ -201,6 +201,7 @@ impl Tree {
         self.report
     }
 }
+
 fn sort_largest_first(entries: &mut [Entry]) {
     entries.sort_by(|a, b| {
         b.totals
