@@ -3299,8 +3299,10 @@ name = "treeline-gui"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "raw-window-handle",
  "rfd",
  "treeline",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
