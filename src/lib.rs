@@ -1,9 +1,12 @@
 //! Directory size scanning.
 
 use std::ffi::OsString;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+mod walk;
+
+use walk::{Job, Listing};
 
 /// Totals for a file, or for everything below a folder.
 #[derive(Debug, Default)]
@@ -48,134 +51,154 @@ struct Node {
     parent: Option<usize>,
 }
 
-/// A folder waiting to be listed.
-struct Pending {
-    path: PathBuf,
+/// Where the contents of a folder belong.
+#[derive(Clone, Copy)]
+struct Place {
     /// The node that collects files too deep to have a node of their own.
     owner: Option<usize>,
     /// Distance below the root, which is 0.
     level: usize,
 }
 
+/// The report as it is being built.
+#[derive(Default)]
+struct Tree {
+    depth: usize,
+    nodes: Vec<Node>,
+    report: Report,
+}
+
 /// The most levels of entries [`scan`] will keep. Printing and dropping the tree
 /// recurse once per level, so it has to stay well within the stack.
 pub const MAX_DEPTH: usize = 256;
 
+/// The most worker threads [`scan`] will start.
+pub const MAX_THREADS: usize = 256;
+
+/// A thread count that suits this machine. In warm-cache timings on a 32-core
+/// machine, going past 16 did not make scans any faster.
+pub fn default_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(16))
+}
+
 /// Scans `root`, keeping entries down to `depth` levels below it, between 1 and
-/// [`MAX_DEPTH`].
+/// [`MAX_DEPTH`]. Folders are listed on `threads` worker threads, between 1 and
+/// [`MAX_THREADS`].
+///
 /// Totals always cover everything, however deep. Symlinks and junctions below
 /// `root` are never followed.
 ///
 /// Fails only if `root` itself cannot be listed. Anything unreadable further
-/// down is recorded in [`Report::skipped`].
-pub fn scan(root: &Path, depth: usize) -> io::Result<Report> {
-    let depth = depth.clamp(1, MAX_DEPTH);
-    let mut report = Report::default();
-    let mut nodes: Vec<Node> = Vec::new();
-    // An explicit stack, so that deep trees cannot overflow the call stack.
-    let mut pending = vec![Pending {
-        path: root.to_path_buf(),
+/// down is recorded in [`Report::skipped`], ordered by path.
+pub fn scan(root: &Path, depth: usize, threads: usize) -> io::Result<Report> {
+    let mut tree = Tree {
+        depth: depth.clamp(1, MAX_DEPTH),
+        ..Tree::default()
+    };
+    let top = Place {
         owner: None,
         level: 0,
-    }];
+    };
+    // The root is listed here so that its error can be returned.
+    let listing = walk::list(root)?;
+    let first = tree.add(root, top, Ok(listing));
+    walk::walk(first, threads.clamp(1, MAX_THREADS), |job, listing| {
+        tree.add(&job.path, job.context, listing)
+    });
+    Ok(tree.finish())
+}
 
-    while let Some(current) = pending.pop() {
-        let items = match fs::read_dir(&current.path) {
-            Ok(items) => items,
-            Err(error) if current.level == 0 => return Err(error),
+impl Tree {
+    /// Records one folder's listing and returns the folders found in it.
+    fn add(&mut self, dir: &Path, place: Place, listing: Listing) -> Vec<Job<Place>> {
+        let mut found = Vec::new();
+        let children = match listing {
+            Ok(children) => children,
             Err(error) => {
-                mark_incomplete(&mut nodes, current.owner);
-                report.skipped.push(Skipped {
-                    path: current.path,
-                    error,
-                });
-                continue;
+                self.skip(
+                    place.owner,
+                    Skipped {
+                        path: dir.to_path_buf(),
+                        error,
+                    },
+                );
+                return found;
             }
         };
-        for item in items {
-            let item = match item {
-                Ok(item) => item,
-                Err(error) => {
-                    mark_incomplete(&mut nodes, current.owner);
-                    report.skipped.push(Skipped {
-                        path: current.path.clone(),
-                        error,
-                    });
+        for child in children {
+            let child = match child {
+                Ok(child) => child,
+                Err(skipped) => {
+                    self.skip(place.owner, skipped);
                     continue;
                 }
             };
-            // `DirEntry::metadata` does not follow links.
-            let meta = match item.metadata() {
-                Ok(meta) => meta,
-                Err(error) => {
-                    mark_incomplete(&mut nodes, current.owner);
-                    report.skipped.push(Skipped {
-                        path: item.path(),
-                        error,
-                    });
-                    continue;
-                }
-            };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
+            let path = child.is_dir.then(|| dir.join(&child.name));
 
-            let owner = if current.level < depth {
-                nodes.push(Node {
+            let owner = if place.level < self.depth {
+                self.nodes.push(Node {
                     entry: Entry {
-                        name: item.file_name(),
-                        is_dir: meta.is_dir(),
+                        name: child.name,
+                        is_dir: child.is_dir,
                         totals: Totals::default(),
                         incomplete: false,
                         children: Vec::new(),
                     },
-                    parent: current.owner,
+                    parent: place.owner,
                 });
-                Some(nodes.len() - 1)
+                Some(self.nodes.len() - 1)
             } else {
-                current.owner
+                place.owner
             };
 
-            if meta.is_dir() {
-                pending.push(Pending {
-                    path: item.path(),
-                    owner,
-                    level: current.level + 1,
+            if let Some(path) = path {
+                found.push(Job {
+                    path,
+                    context: Place {
+                        owner,
+                        level: place.level + 1,
+                    },
                 });
             } else {
                 let totals = match owner {
-                    Some(index) => &mut nodes[index].entry.totals,
-                    None => &mut report.totals,
+                    Some(index) => &mut self.nodes[index].entry.totals,
+                    None => &mut self.report.totals,
                 };
-                totals.bytes += meta.len();
+                totals.bytes += child.len;
                 totals.files += 1;
             }
         }
+        found
     }
 
-    // A node is always created after its parent, so working backwards completes
-    // every folder before it is added to the one above.
-    while let Some(Node { mut entry, parent }) = nodes.pop() {
-        sort_largest_first(&mut entry.children);
-        let (totals, siblings) = match parent {
-            Some(index) => {
-                let above = &mut nodes[index].entry;
-                above.incomplete |= entry.incomplete;
-                (&mut above.totals, &mut above.children)
-            }
-            None => (&mut report.totals, &mut report.entries),
-        };
-        totals.bytes += entry.totals.bytes;
-        totals.files += entry.totals.files;
-        siblings.push(entry);
+    fn skip(&mut self, owner: Option<usize>, skipped: Skipped) {
+        if let Some(index) = owner {
+            self.nodes[index].entry.incomplete = true;
+        }
+        self.report.skipped.push(skipped);
     }
-    sort_largest_first(&mut report.entries);
-    Ok(report)
-}
 
-fn mark_incomplete(nodes: &mut [Node], owner: Option<usize>) {
-    if let Some(index) = owner {
-        nodes[index].entry.incomplete = true;
+    fn finish(mut self) -> Report {
+        // A node is always created after its parent, so working backwards
+        // completes every folder before it is added to the one above.
+        while let Some(Node { mut entry, parent }) = self.nodes.pop() {
+            sort_largest_first(&mut entry.children);
+            let (totals, siblings) = match parent {
+                Some(index) => {
+                    let above = &mut self.nodes[index].entry;
+                    above.incomplete |= entry.incomplete;
+                    (&mut above.totals, &mut above.children)
+                }
+                None => (&mut self.report.totals, &mut self.report.entries),
+            };
+            totals.bytes += entry.totals.bytes;
+            totals.files += entry.totals.files;
+            siblings.push(entry);
+        }
+        sort_largest_first(&mut self.report.entries);
+        // Listings arrive in no fixed order.
+        self.report.skipped.sort_by(|a, b| a.path.cmp(&b.path));
+        self.report
     }
 }
 
@@ -206,6 +229,8 @@ pub fn format_size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     /// A scratch folder that is removed when dropped.
@@ -238,7 +263,7 @@ mod tests {
         dir.file("big/a.bin", 100);
         dir.file("big/deeper/b.bin", 200);
 
-        let report = scan(&dir.0, 1).unwrap();
+        let report = scan(&dir.0, 1, 4).unwrap();
 
         assert_eq!(report.totals.bytes, 310);
         assert_eq!(report.totals.files, 3);
@@ -255,7 +280,7 @@ mod tests {
         dir.file("big/deeper/b.bin", 200);
         dir.file("big/deeper/deepest/c.bin", 400);
 
-        let report = scan(&dir.0, 2).unwrap();
+        let report = scan(&dir.0, 2, 4).unwrap();
 
         assert_eq!(report.totals.bytes, 700);
         let big = &report.entries[0];
@@ -266,6 +291,22 @@ mod tests {
         assert_eq!(deeper.totals.files, 2);
         assert!(deeper.children.is_empty());
         assert_eq!(big.children[1].totals.bytes, 100);
+    }
+
+    #[test]
+    fn thread_count_does_not_change_the_result() {
+        let dir = TempDir::new("threads");
+        for folder in 0..20 {
+            for file in 0..5 {
+                dir.file(&format!("d{folder}/sub{file}/f.bin"), folder + file);
+            }
+        }
+
+        let one = scan(&dir.0, 3, 1).unwrap();
+        let many = scan(&dir.0, 3, 16).unwrap();
+
+        assert_eq!(one.totals.files, 100);
+        assert_eq!(format!("{:?}", one.entries), format!("{:?}", many.entries));
     }
 
     #[cfg(windows)]
@@ -287,7 +328,7 @@ mod tests {
         };
 
         icacls(&["/deny", &format!("{user}:(RD)")]);
-        let report = scan(&dir.0, 1);
+        let report = scan(&dir.0, 1, 4);
         icacls(&["/remove:d", &user]);
 
         let report = report.unwrap();
@@ -311,7 +352,7 @@ mod tests {
             .unwrap();
         assert!(status.success());
 
-        let report = scan(&dir.0, 1).unwrap();
+        let report = scan(&dir.0, 1, 4).unwrap();
 
         assert_eq!(report.totals.bytes, 50);
         assert_eq!(report.entries.len(), 1);
@@ -319,7 +360,7 @@ mod tests {
 
     #[test]
     fn missing_root_is_an_error() {
-        assert!(scan(Path::new("treeline-no-such-folder"), 1).is_err());
+        assert!(scan(Path::new("treeline-no-such-folder"), 1, 4).is_err());
     }
 
     #[test]

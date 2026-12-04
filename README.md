@@ -18,6 +18,9 @@ Sizes are logical file sizes, not size on disk. Symlinks and junctions are not
 followed. Hard-linked files are counted once per link. Folders marked
 `(incomplete)` contain something that could not be read.
 
+Folders are listed in parallel. If a spinning disk scans slowly, try
+`--threads 1`.
+
 ## Testing
 
 ```bash
