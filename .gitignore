@@ -5,3 +5,5 @@ credentials/
 
 .env*
 !.env.example
+
+/target/
