@@ -33,13 +33,17 @@ cargo run --release -p treeline-gui -- <PATH>
 While a scan runs, the window counts what it has found, and **Stop** abandons it.
 The bottom bar shows how much space is free on the drive, as of the last scan.
 Click an arrow or double-click a name to open a folder. Right-click an entry to
-show it in Explorer or copy its path.
+show it in Explorer, copy its path, or move it to the Recycle Bin. treeline asks
+first, and the space is not freed until the Recycle Bin is emptied.
 
 ## Testing
 
 ```bash
 cargo test --workspace
 ```
+
+One test moves a small temporary file to your real Recycle Bin, so it is skipped
+unless asked for with `cargo test --workspace -- --ignored`.
 
 ## License
 
