@@ -1,0 +1,9 @@
+[package]
+name = "treeline"
+version = "0.1.0"
+edition = "2021"
+description = "Show which files and folders are using your disk space."
+license = "MIT"
+publish = false
+
+[dependencies]
