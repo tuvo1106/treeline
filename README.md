@@ -27,8 +27,8 @@ Total: 92.0 MB (96496640 bytes) in 6 files
 ## Install
 
 There are no prebuilt downloads yet, so you build it yourself. You need
-[rustup](https://rustup.rs) and the Microsoft C++ build tools. Then, from a clone
-of this repository:
+[rustup](https://rustup.rs), Rust 1.96 or later (`rustup update` gets it) and the
+Microsoft C++ build tools. Then, from a clone of this repository:
 
 ```powershell
 cargo install --locked --path gui

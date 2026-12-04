@@ -35,6 +35,6 @@ Built with egui ([ADR-0003](docs/adr/0003-egui-for-the-window.md)).
 | `gui/src/explorer.rs` | Opens paths in Explorer. |
 | `gui/src/disk.rs` | Asks how full a drive is. |
 
-Anything that can take long (scanning, freeing an old tree, asking about a drive,
-recycling) happens off the window's thread, and the result comes back over a
-channel.
+Scanning, freeing an old tree, asking about drive space and recycling happen off
+the window's thread, and results come back over a channel. The folder picker and
+opening Explorer still run on it.
