@@ -7,20 +7,25 @@ mod input;
 mod recycle;
 mod tree;
 
+use std::io;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::thread;
 
 use eframe::egui;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use treeline::{default_threads, format_size, scan_with, Entry, Monitor, MAX_DEPTH};
 
+use disk::Space;
 use input::PathField;
+use recycle::Outcome;
 use tree::{Id, Tree};
 
 const SIZE_WIDTH: f32 = 80.0;
 const BAR_WIDTH: f32 = 140.0;
 const INDENT: f32 = 18.0;
 const ARROW_SIZE: f32 = 8.0;
+const DIALOG_WIDTH: f32 = 420.0;
 
 fn main() -> eframe::Result {
     let first = std::env::args_os().nth(1).map(PathBuf::from);
@@ -60,6 +65,18 @@ struct App {
     state: State,
     /// The last thing that went wrong outside of scanning.
     notice: Option<String>,
+    /// The entry the user is being asked about recycling.
+    asking: Option<Id>,
+    removal: Option<Removal>,
+}
+
+/// A move to the Recycle Bin that is under way. The window takes no other input
+/// until it ends, so the tree and its ids stay as they are.
+struct Removal {
+    id: Id,
+    name: String,
+    /// What happened, and how full the drive was afterwards.
+    result: mpsc::Receiver<(io::Result<Outcome>, Option<Space>)>,
 }
 
 /// What the user asked of a row, applied once the rows have been drawn.
@@ -67,11 +84,15 @@ enum Action {
     Stop,
     Toggle(Id),
     Show(PathBuf, bool),
+    AskToRecycle(Id),
 }
 
 impl App {
     /// Scans the typed path on another thread, replacing any earlier result.
     fn start(&mut self, ctx: &egui::Context) {
+        if self.asking.is_some() || self.removal.is_some() {
+            return;
+        }
         let Some(target) = self.path.target() else {
             return;
         };
@@ -117,6 +138,115 @@ impl App {
         if let State::Scanning { monitor, .. } = &self.state {
             monitor.cancel();
             self.state = State::Stopped;
+        }
+    }
+
+    /// Moves an entry to the Recycle Bin on another thread.
+    fn recycle(&mut self, id: Id, ctx: &egui::Context, owner: isize) {
+        let State::Done(tree) = &self.state else {
+            return;
+        };
+        let path = tree.path(&id);
+        let entry = tree.entry(&id);
+        let (is_dir, name) = (entry.is_dir, entry.name.to_string_lossy().into_owned());
+        let root = tree.root.clone();
+        self.notice = None;
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let outcome = recycle::recycle(&path, is_dir, owner);
+            let _ = sender.send((outcome, disk::space(&root).ok()));
+            ctx.request_repaint();
+        });
+        self.removal = Some(Removal {
+            id,
+            name,
+            result: receiver,
+        });
+    }
+
+    fn receive_removal(&mut self) {
+        let Some(removal) = &self.removal else {
+            return;
+        };
+        let received = match removal.result.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            received => received.ok(),
+        };
+        let Some(Removal { id, name, .. }) = self.removal.take() else {
+            return;
+        };
+        let State::Done(tree) = &mut self.state else {
+            return;
+        };
+        let problem = match received {
+            Some((outcome, space)) => {
+                tree.space = space;
+                match outcome {
+                    Ok(Outcome::Gone) => {
+                        tree.remove(&id);
+                        return;
+                    }
+                    Ok(Outcome::StillThere) => format!("{name} was not removed."),
+                    Err(error) => format!("Cannot recycle {name}: {error}."),
+                }
+            }
+            None => format!("Recycling {name} stopped unexpectedly."),
+        };
+        self.notice = Some(format!(
+            "{problem} If part of it has gone, scan again to update the sizes."
+        ));
+    }
+
+    /// Shows the question or the wait that belongs to recycling, if either is due.
+    fn dialogs(&mut self, ctx: &egui::Context, window: &eframe::Frame) {
+        if let Some(removal) = &self.removal {
+            egui::Modal::new(egui::Id::unique("recycling")).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(format!("Moving {} to the Recycle Bin…", removal.name));
+                });
+            });
+            // Closing now would leave the move half done.
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            return;
+        }
+        let (Some(id), State::Done(tree)) = (&self.asking, &self.state) else {
+            return;
+        };
+        let mut confirmed = false;
+        let mut cancelled = false;
+        let modal = egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
+            ui.set_max_width(DIALOG_WIDTH);
+            let entry = tree.entry(id);
+            ui.heading("Move to the Recycle Bin?");
+            ui.label(tree.path(id).display().to_string());
+            let size = format_size(entry.totals.bytes);
+            ui.label(if entry.is_dir {
+                format!("A folder holding {size} in {} files.", entry.totals.files)
+            } else {
+                format!("A file of {size}.")
+            });
+            if entry.incomplete {
+                ui.label("Parts of it could not be read, so there is more than shown.");
+            }
+            ui.label("Disk space is not freed until the Recycle Bin is emptied.");
+            ui.separator();
+            ui.horizontal(|ui| {
+                confirmed = ui.button("Move to Recycle Bin").clicked();
+                cancelled = ui.button("Cancel").clicked();
+            });
+        });
+        if confirmed {
+            if let Some(id) = self.asking.take() {
+                self.recycle(id, ctx, handle(window));
+                ctx.request_repaint();
+            }
+        } else if cancelled || modal.should_close() {
+            self.asking = None;
+            ctx.request_repaint();
         }
     }
 
@@ -246,6 +376,10 @@ impl App {
                     ui.ctx().request_repaint();
                 }
             }
+            Some(Action::AskToRecycle(id)) => {
+                self.asking = Some(id);
+                ui.ctx().request_repaint();
+            }
             Some(Action::Show(path, is_dir)) => {
                 self.notice = explorer::show(&path, is_dir)
                     .err()
@@ -334,9 +468,22 @@ fn row(ui: &mut egui::Ui, tree: &Tree, id: &Id, height: f32) -> Option<Action> {
                 ui.ctx().copy_text(tree.path(id).display().to_string());
                 ui.close();
             }
+            ui.separator();
+            if ui.button("Move to Recycle Bin…").clicked() {
+                action = Some(Action::AskToRecycle(id.clone()));
+                ui.close();
+            }
         });
     });
     action
+}
+
+/// The native handle of the window, or 0 if there is none to be had.
+fn handle(window: &eframe::Frame) -> isize {
+    match window.window_handle().map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+        _ => 0,
+    }
 }
 
 /// The open or closed triangle beside anything that has children, and blank space
@@ -361,8 +508,10 @@ fn arrow(ui: &mut egui::Ui, height: f32, entry: &Entry, expanded: bool) -> bool 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.receive();
+        self.receive_removal();
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, frame));
         egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
         egui::CentralPanel::default().show(ui, |ui| self.contents(ui));
+        self.dialogs(ui.ctx(), frame);
     }
 }
