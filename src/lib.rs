@@ -83,9 +83,12 @@ pub fn scan(root: &Path) -> io::Result<Report> {
         });
     }
 
-    report
-        .entries
-        .sort_by(|a, b| b.totals.bytes.cmp(&a.totals.bytes).then(a.path.cmp(&b.path)));
+    report.entries.sort_by(|a, b| {
+        b.totals
+            .bytes
+            .cmp(&a.totals.bytes)
+            .then(a.path.cmp(&b.path))
+    });
     Ok(report)
 }
 
