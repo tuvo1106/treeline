@@ -12,6 +12,8 @@ labels: bug
 
 1.
 
-**Environment** (if relevant)
+**Environment**
 
--
+- Windows version:
+- Window or command line:
+- treeline commit:

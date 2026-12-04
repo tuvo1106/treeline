@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Show which files and folders are using your disk space."
 license = "MIT"
+repository = "https://github.com/tuvo1106/treeline"
 publish = false
 
 [dependencies]
