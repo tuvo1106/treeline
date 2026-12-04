@@ -21,12 +21,21 @@ use recycling::Recycling;
 use tree::Tree;
 use view::Action;
 
+/// The icon of the running window. The program file's own icon is added by
+/// `build.rs`.
+fn window_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/treeline.png"))
+        .expect("the built-in icon is a valid PNG")
+}
+
 fn main() -> eframe::Result {
     let first = std::env::args_os().nth(1).map(PathBuf::from);
     eframe::run_native(
         "treeline",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 600.0]),
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([900.0, 600.0])
+                .with_icon(window_icon()),
             ..Default::default()
         },
         Box::new(move |creation| {
@@ -244,5 +253,17 @@ impl eframe::App for App {
         if self.recycling.show(ui.ctx(), frame, self.state.tree()) {
             self.notice = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_built_in_icon_loads() {
+        let icon = window_icon();
+
+        assert_eq!((icon.width, icon.height), (256, 256));
     }
 }

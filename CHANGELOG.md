@@ -19,3 +19,4 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The window shows the free and total space of the scanned drive.
 - The window shows a running count during a scan and has a **Stop** button.
 - The window can move a file or folder to the Recycle Bin, after asking.
+- The window and its program file have their own icon.

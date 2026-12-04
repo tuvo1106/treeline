@@ -34,6 +34,7 @@ Built with egui ([ADR-0003](docs/adr/0003-egui-for-the-window.md)).
 | `gui/src/recycle.rs` | The checks and the Windows call that move an item ([ADR-0004](docs/adr/0004-recycle-with-shfileoperation.md)). |
 | `gui/src/explorer.rs` | Opens paths in Explorer. |
 | `gui/src/disk.rs` | Asks how full a drive is. |
+| `gui/build.rs`, `gui/assets/` | The icon, and adding it to the program file ([ADR-0006](docs/adr/0006-prebuilt-icon-resource.md)). |
 
 Scanning, freeing an old tree, asking about drive space and recycling happen off
 the window's thread, and results come back over a channel. The folder picker and
