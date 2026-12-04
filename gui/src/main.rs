@@ -100,13 +100,15 @@ impl App {
         };
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
+    fn toolbar(&mut self, ui: &mut egui::Ui, window: &eframe::Frame) {
         let idle = !matches!(self.state, State::Scanning(_));
         let mut start = false;
         ui.horizontal(|ui| {
             ui.add_enabled_ui(idle, |ui| {
                 if ui.button("Browse…").clicked() {
-                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                    // Tied to the window, so that it cannot get lost behind it.
+                    let picker = rfd::FileDialog::new().set_parent(window);
+                    if let Some(folder) = picker.pick_folder() {
                         self.path.pick(folder);
                         start = true;
                     }
@@ -288,9 +290,9 @@ fn arrow(ui: &mut egui::Ui, height: f32, entry: &Entry, expanded: bool) -> bool 
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.receive();
-        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
+        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, frame));
         egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
         egui::CentralPanel::default().show(ui, |ui| self.contents(ui));
     }
