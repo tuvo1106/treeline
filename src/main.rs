@@ -8,6 +8,7 @@ const USAGE: &str = "Usage: treeline [PATH] [--top N]
 
 Shows the largest files and folders directly inside PATH (default: .).
   --top N     number of entries to show (default: 20)
+  --          treat what follows as PATH, even if it starts with '-'
   -h, --help  show this help";
 
 struct Args {
@@ -19,8 +20,11 @@ struct Args {
 fn parse_args(mut raw: impl Iterator<Item = std::ffi::OsString>) -> Result<Option<Args>, String> {
     let mut root = None;
     let mut top = 20;
+    let mut options_done = false;
     while let Some(arg) = raw.next() {
-        match arg.to_str() {
+        // After `--`, nothing is read as an option.
+        match arg.to_str().filter(|_| !options_done) {
+            Some("--") => options_done = true,
             Some("-h" | "--help") => return Ok(None),
             Some("--top") => {
                 top = raw
@@ -97,6 +101,28 @@ fn write_report(out: &mut impl Write, report: &Report, top: usize) -> io::Result
         report.totals.files
     )?;
     out.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Option<Args>, String> {
+        parse_args(args.iter().map(Into::into))
+    }
+
+    #[test]
+    fn double_dash_allows_a_path_starting_with_a_dash() {
+        let args = parse(&["--top", "3", "--", "-old"]).unwrap().unwrap();
+
+        assert_eq!(args.root, PathBuf::from("-old"));
+        assert_eq!(args.top, 3);
+    }
+
+    #[test]
+    fn dash_argument_without_double_dash_is_an_unknown_option() {
+        assert!(parse(&["-old"]).is_err());
+    }
 }
 
 /// Turns the result of writing to stdout into an exit code. A reader that
