@@ -32,9 +32,14 @@ fn write_entries(
             entry.totals.bytes as f64 * 100.0 / total as f64
         };
         let suffix = if entry.is_dir { "\\" } else { "" };
+        let note = if entry.incomplete {
+            "  (incomplete)"
+        } else {
+            ""
+        };
         writeln!(
             out,
-            "{:>10}  {share:5.1}%  {:indent$}{}{suffix}",
+            "{:>10}  {share:5.1}%  {:indent$}{}{suffix}{note}",
             format_size(entry.totals.bytes),
             "",
             entry.name.to_string_lossy(),
@@ -56,8 +61,29 @@ mod tests {
             name: name.into(),
             is_dir: !children.is_empty(),
             totals: Totals { bytes, files: 1 },
+            incomplete: false,
             children,
         }
+    }
+
+    #[test]
+    fn marks_incomplete_entries() {
+        let mut locked = entry("locked", 0, vec![]);
+        locked.incomplete = true;
+        let report = Report {
+            entries: vec![locked],
+            ..Report::default()
+        };
+        let mut out = Vec::new();
+
+        write_report(&mut out, &report, 1).unwrap();
+
+        let text = String::from_utf8(out).unwrap();
+        assert!(text
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with("locked  (incomplete)"));
     }
 
     #[test]

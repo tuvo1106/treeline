@@ -20,6 +20,8 @@ pub struct Entry {
     pub name: OsString,
     pub is_dir: bool,
     pub totals: Totals,
+    /// Something at or below this entry could not be read, so `totals` is low.
+    pub incomplete: bool,
     /// Largest first. Empty for files and for folders at the depth limit.
     pub children: Vec<Entry>,
 }
@@ -82,6 +84,7 @@ pub fn scan(root: &Path, depth: usize) -> io::Result<Report> {
             Ok(items) => items,
             Err(error) if current.level == 0 => return Err(error),
             Err(error) => {
+                mark_incomplete(&mut nodes, current.owner);
                 report.skipped.push(Skipped {
                     path: current.path,
                     error,
@@ -93,6 +96,7 @@ pub fn scan(root: &Path, depth: usize) -> io::Result<Report> {
             let item = match item {
                 Ok(item) => item,
                 Err(error) => {
+                    mark_incomplete(&mut nodes, current.owner);
                     report.skipped.push(Skipped {
                         path: current.path.clone(),
                         error,
@@ -104,6 +108,7 @@ pub fn scan(root: &Path, depth: usize) -> io::Result<Report> {
             let meta = match item.metadata() {
                 Ok(meta) => meta,
                 Err(error) => {
+                    mark_incomplete(&mut nodes, current.owner);
                     report.skipped.push(Skipped {
                         path: item.path(),
                         error,
@@ -121,6 +126,7 @@ pub fn scan(root: &Path, depth: usize) -> io::Result<Report> {
                         name: item.file_name(),
                         is_dir: meta.is_dir(),
                         totals: Totals::default(),
+                        incomplete: false,
                         children: Vec::new(),
                     },
                     parent: current.owner,
@@ -154,6 +160,7 @@ pub fn scan(root: &Path, depth: usize) -> io::Result<Report> {
         let (totals, siblings) = match parent {
             Some(index) => {
                 let above = &mut nodes[index].entry;
+                above.incomplete |= entry.incomplete;
                 (&mut above.totals, &mut above.children)
             }
             None => (&mut report.totals, &mut report.entries),
@@ -164,6 +171,12 @@ pub fn scan(root: &Path, depth: usize) -> io::Result<Report> {
     }
     sort_largest_first(&mut report.entries);
     Ok(report)
+}
+
+fn mark_incomplete(nodes: &mut [Node], owner: Option<usize>) {
+    if let Some(index) = owner {
+        nodes[index].entry.incomplete = true;
+    }
 }
 
 fn sort_largest_first(entries: &mut [Entry]) {
@@ -253,6 +266,35 @@ mod tests {
         assert_eq!(deeper.totals.files, 2);
         assert!(deeper.children.is_empty());
         assert_eq!(big.children[1].totals.bytes, 100);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn marks_folders_above_an_unreadable_one_as_incomplete() {
+        let dir = TempDir::new("denied");
+        dir.file("outer/locked/a.bin", 10);
+        dir.file("fine/b.bin", 5);
+        let locked = dir.0.join("outer").join("locked");
+        let user = std::env::var("USERNAME").unwrap();
+        let icacls = |args: &[&str]| {
+            let status = std::process::Command::new("icacls")
+                .arg(&locked)
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+
+        icacls(&["/deny", &format!("{user}:(RD)")]);
+        let report = scan(&dir.0, 1);
+        icacls(&["/remove:d", &user]);
+
+        let report = report.unwrap();
+        assert_eq!(report.skipped.len(), 1);
+        let find = |name: &str| report.entries.iter().find(|e| e.name == name).unwrap();
+        assert!(find("outer").incomplete);
+        assert!(!find("fine").incomplete);
     }
 
     #[cfg(windows)]

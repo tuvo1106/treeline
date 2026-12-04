@@ -15,7 +15,8 @@ cargo run --release -- <PATH> --depth 2 --top 20
 ```
 
 Sizes are logical file sizes, not size on disk. Symlinks and junctions are not
-followed. Hard-linked files are counted once per link.
+followed. Hard-linked files are counted once per link. Folders marked
+`(incomplete)` contain something that could not be read.
 
 ## Testing
 
