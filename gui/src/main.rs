@@ -1,6 +1,7 @@
 // Release builds are windowed programs, so no console appears behind them.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod disk;
 mod explorer;
 mod input;
 mod tree;
@@ -79,7 +80,11 @@ impl App {
             let result = std::path::absolute(&target)
                 .and_then(|root| {
                     let report = scan(&root, MAX_DEPTH, default_threads())?;
-                    Ok(Tree::new(root, report))
+                    // Asked here because a network drive can be slow to answer.
+                    let space = disk::space(&root).ok();
+                    let mut tree = Tree::new(root, report);
+                    tree.space = space;
+                    Ok(tree)
                 })
                 .map_err(|error| format!("Cannot read {}: {error}", target.display()));
             // The window may have closed in the meantime.
@@ -147,7 +152,23 @@ impl App {
                     report.skipped.len()
                 );
             }
-            ui.label(text);
+            ui.horizontal(|ui| {
+                ui.label(text);
+                if let Some(space) = tree.space {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::ProgressBar::new(space.used_share())
+                                .desired_width(BAR_WIDTH)
+                                .text(format!("{:.0}% used", space.used_share() * 100.0)),
+                        );
+                        ui.label(format!(
+                            "Drive: {} free of {}",
+                            format_size(space.free),
+                            format_size(space.total)
+                        ));
+                    });
+                }
+            });
         }
         if let Some(notice) = &self.notice {
             ui.colored_label(ui.visuals().error_fg_color, notice);

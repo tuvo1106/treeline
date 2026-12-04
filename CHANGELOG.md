@@ -16,6 +16,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Folders are listed in parallel; `--threads N` sets how many at once.
 - `treeline-gui`, a window with an expandable tree, size bars, and Explorer and
   copy-path actions.
+- The window shows the free and total space of the scanned drive.
 
 ### Changed
 

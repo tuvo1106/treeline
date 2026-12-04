@@ -5,12 +5,16 @@ use std::path::PathBuf;
 
 use treeline::{Entry, Report};
 
+use crate::disk::Space;
+
 /// The position of an entry: its index at each level, starting below the root.
 pub type Id = Vec<usize>;
 
 pub struct Tree {
     pub root: PathBuf,
     pub report: Report,
+    /// The drive when the scan ran, if Windows would say.
+    pub space: Option<Space>,
     expanded: HashSet<Id>,
     rows: Vec<Id>,
 }
@@ -20,6 +24,7 @@ impl Tree {
         let mut tree = Tree {
             root,
             report,
+            space: None,
             expanded: HashSet::new(),
             rows: Vec::new(),
         };
