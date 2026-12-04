@@ -23,6 +23,5 @@ Support Windows only. No Linux or macOS port is planned.
 ## Consequences
 
 Windows APIs and conventions can be used without a fallback for other systems.
-Nothing has been built or tested on Linux or macOS. The code has some stand-ins
-for other systems, which report that a feature is unsupported; they are no promise
-that treeline builds or works there.
+The window uses Windows APIs directly, so it does not build elsewhere. The library
+and command-line tool have nothing built or tested on Linux or macOS.

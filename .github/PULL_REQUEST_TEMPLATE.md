@@ -13,7 +13,7 @@
 ## Docs
 
 - [ ] `CHANGELOG.md` updated under `[Unreleased]`, if user-visible
-- [ ] `README.md` / `CONTRIBUTING.md`, only if behavior or setup moved
+- [ ] `README.md` / `CONTRIBUTING.md` / `ARCHITECTURE.md`, only if behavior or setup moved
 - [ ] New decisions recorded as an ADR (`docs/adr/`)
 
 ## Notes for review

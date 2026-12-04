@@ -82,7 +82,8 @@ If a spinning disk scans slowly, try `--threads 1`.
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) to build and test, and
+[ARCHITECTURE.md](ARCHITECTURE.md) for how the code is laid out.
 
 ## License
 

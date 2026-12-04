@@ -63,6 +63,7 @@ Enforced by a `commit-msg` hook.
 ## Where things live
 
 - `README.md` — what treeline does and how to use it.
+- `ARCHITECTURE.md` — how the code is laid out.
 - `AGENTS.md` — how to work in this repo: conventions, branch/PR policy, security posture.
 - `docs/adr/` — design decisions and what was rejected.
 - `CHANGELOG.md` — what shipped.
