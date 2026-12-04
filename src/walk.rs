@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::ops::ControlFlow;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Condvar, Mutex};
@@ -26,10 +27,14 @@ pub(crate) struct Job<T> {
     pub context: T,
 }
 
-/// Lists one folder, leaving out symlinks and junctions.
-pub(crate) fn list(dir: &Path) -> Listing {
+/// Lists one folder, leaving out symlinks and junctions. `stop` is asked before
+/// each entry, and the listing is cut short once it says yes.
+pub(crate) fn list(dir: &Path, stop: &dyn Fn() -> bool) -> Listing {
     let mut children = Vec::new();
     for item in fs::read_dir(dir)? {
+        if stop() {
+            break;
+        }
         let item = match item {
             Ok(item) => item,
             Err(error) => {
@@ -107,13 +112,16 @@ impl<T> Drop for CloseOnDrop<'_, T> {
 
 /// Lists the `first` folders and every folder `visit` asks for in turn, on
 /// `threads` workers. `visit` runs on the calling thread, one listing at a
-/// time, and always sees a folder before anything found inside it.
+/// time, and always sees a folder before anything found inside it. Returning
+/// [`ControlFlow::Break`] from it leaves the remaining folders unlisted. `stop`
+/// is passed on to [`list`].
 pub(crate) fn walk<T: Send>(
     first: Vec<Job<T>>,
     threads: usize,
-    visit: impl FnMut(Job<T>, Listing) -> Vec<Job<T>>,
+    stop: impl Fn() -> bool + Sync,
+    visit: impl FnMut(Job<T>, Listing) -> ControlFlow<(), Vec<Job<T>>>,
 ) {
-    walk_with(list, first, threads, visit);
+    walk_with(|dir| list(dir, &stop), first, threads, visit);
 }
 
 /// [`walk`], with the function that lists a folder passed in. A panic in it is
@@ -122,7 +130,7 @@ fn walk_with<T: Send>(
     lister: impl Fn(&Path) -> Listing + Sync,
     first: Vec<Job<T>>,
     threads: usize,
-    mut visit: impl FnMut(Job<T>, Listing) -> Vec<Job<T>>,
+    mut visit: impl FnMut(Job<T>, Listing) -> ControlFlow<(), Vec<Job<T>>>,
 ) {
     let queue = Queue::new();
     let (done_tx, done_rx) = mpsc::channel();
@@ -156,7 +164,10 @@ fn walk_with<T: Send>(
             let (job, listing) = done_rx.recv().expect("result channel closed");
             outstanding -= 1;
             match listing {
-                Ok(listing) => found = visit(job, listing),
+                Ok(listing) => match visit(job, listing) {
+                    ControlFlow::Continue(next) => found = next,
+                    ControlFlow::Break(()) => break,
+                },
                 Err(payload) => panic::resume_unwind(payload),
             }
         }
@@ -179,7 +190,9 @@ mod tests {
     fn a_panic_while_listing_reaches_the_caller() {
         let lister = |_: &Path| -> Listing { panic!("listing failed") };
 
-        walk_with(lister, vec![job("a"), job("b")], 4, |_, _| Vec::new());
+        walk_with(lister, vec![job("a"), job("b")], 4, |_, _| {
+            ControlFlow::Continue(Vec::new())
+        });
     }
 
     #[test]
@@ -190,5 +203,23 @@ mod tests {
         walk_with(lister, vec![job("a"), job("b")], 4, |_, _| {
             panic!("visit failed")
         });
+    }
+
+    #[test]
+    fn breaking_leaves_the_rest_unlisted() {
+        let lister = |_: &Path| -> Listing { Ok(Vec::new()) };
+        let mut visits = 0;
+
+        // Every visit asks for more, so only breaking can end this.
+        walk_with(lister, vec![job("a")], 4, |_, _| {
+            visits += 1;
+            if visits == 10 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(vec![job("b"), job("c")])
+            }
+        });
+
+        assert_eq!(visits, 10);
     }
 }

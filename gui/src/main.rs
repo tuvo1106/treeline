@@ -7,11 +7,11 @@ mod input;
 mod tree;
 
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::thread;
 
 use eframe::egui;
-use treeline::{default_threads, format_size, scan, Entry, MAX_DEPTH};
+use treeline::{default_threads, format_size, scan_with, Entry, Monitor, MAX_DEPTH};
 
 use input::PathField;
 use tree::{Id, Tree};
@@ -44,7 +44,11 @@ fn main() -> eframe::Result {
 enum State {
     #[default]
     Idle,
-    Scanning(mpsc::Receiver<Result<Tree, String>>),
+    Scanning {
+        result: mpsc::Receiver<Result<Tree, String>>,
+        monitor: Arc<Monitor>,
+    },
+    Stopped,
     Failed(String),
     Done(Tree),
 }
@@ -59,6 +63,7 @@ struct App {
 
 /// What the user asked of a row, applied once the rows have been drawn.
 enum Action {
+    Stop,
     Toggle(Id),
     Show(PathBuf, bool),
 }
@@ -71,34 +76,54 @@ impl App {
         };
         self.notice = None;
         let (sender, receiver) = mpsc::channel();
+        let monitor = Arc::new(Monitor::default());
+        let watched = Arc::clone(&monitor);
         let ctx = ctx.clone();
         let previous = std::mem::take(&mut self.state);
         thread::spawn(move || {
             // Freeing a large tree takes a while, so it happens here.
             drop(previous);
             // Explorer needs absolute paths later on.
-            let result = std::path::absolute(&target)
-                .and_then(|root| {
-                    let report = scan(&root, MAX_DEPTH, default_threads())?;
-                    // Asked here because a network drive can be slow to answer.
-                    let space = disk::space(&root).ok();
-                    let mut tree = Tree::new(root, report);
-                    tree.space = space;
-                    Ok(tree)
-                })
-                .map_err(|error| format!("Cannot read {}: {error}", target.display()));
+            let result = std::path::absolute(&target).and_then(|root| {
+                let threads = default_threads();
+                let Some(report) = scan_with(&root, MAX_DEPTH, threads, &watched)? else {
+                    return Ok(None);
+                };
+                // Asked here because a network drive can be slow to answer.
+                let space = disk::space(&root).ok();
+                let mut tree = Tree::new(root, report);
+                tree.space = space;
+                Ok(Some(tree))
+            });
+            let result = match result {
+                Ok(Some(tree)) => Ok(tree),
+                // Stopped, so nothing is waiting for an answer.
+                Ok(None) => return,
+                Err(error) => Err(format!("Cannot read {}: {error}", target.display())),
+            };
             // The window may have closed in the meantime.
             let _ = sender.send(result);
             ctx.request_repaint();
         });
-        self.state = State::Scanning(receiver);
+        self.state = State::Scanning {
+            result: receiver,
+            monitor,
+        };
+    }
+
+    /// Abandons the running scan. Its thread winds down on its own.
+    fn stop(&mut self) {
+        if let State::Scanning { monitor, .. } = &self.state {
+            monitor.cancel();
+            self.state = State::Stopped;
+        }
     }
 
     fn receive(&mut self) {
-        let State::Scanning(receiver) = &self.state else {
+        let State::Scanning { result, .. } = &self.state else {
             return;
         };
-        self.state = match receiver.try_recv() {
+        self.state = match result.try_recv() {
             Ok(Ok(tree)) => State::Done(tree),
             Ok(Err(message)) => State::Failed(message),
             Err(mpsc::TryRecvError::Empty) => return,
@@ -109,7 +134,7 @@ impl App {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, window: &eframe::Frame) {
-        let idle = !matches!(self.state, State::Scanning(_));
+        let idle = !matches!(self.state, State::Scanning { .. });
         let mut start = false;
         ui.horizontal(|ui| {
             ui.add_enabled_ui(idle, |ui| {
@@ -181,11 +206,26 @@ impl App {
                 ui.label("Choose a folder to see what is using its space.");
                 None
             }
-            State::Scanning(_) => {
+            State::Scanning { monitor, .. } => {
+                let mut action = None;
                 ui.horizontal(|ui| {
+                    // The spinner redraws every frame, which also keeps the
+                    // counts moving.
                     ui.spinner();
-                    ui.label("Scanning…");
+                    // Ahead of the counts, whose changing width would move it.
+                    if ui.button("Stop").clicked() {
+                        action = Some(Action::Stop);
+                    }
+                    ui.label(format!(
+                        "Scanning… {} in {} files so far",
+                        format_size(monitor.bytes()),
+                        monitor.files()
+                    ));
                 });
+                action
+            }
+            State::Stopped => {
+                ui.label("Scan stopped. Press Scan to start again, or choose another folder.");
                 None
             }
             State::Failed(message) => {
@@ -195,6 +235,10 @@ impl App {
             State::Done(tree) => rows(ui, tree),
         };
         match action {
+            Some(Action::Stop) => {
+                self.stop();
+                ui.ctx().request_repaint();
+            }
             Some(Action::Toggle(id)) => {
                 if let State::Done(tree) = &mut self.state {
                     tree.toggle(&id);
