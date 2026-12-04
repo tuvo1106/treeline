@@ -71,7 +71,10 @@ impl App {
         self.notice = None;
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
+        let previous = std::mem::take(&mut self.state);
         thread::spawn(move || {
+            // Freeing a large tree takes a while, so it happens here.
+            drop(previous);
             // Explorer needs absolute paths later on.
             let result = std::path::absolute(&target)
                 .and_then(|root| {
