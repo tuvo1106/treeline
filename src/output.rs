@@ -31,14 +31,13 @@ fn write_entries(
         } else {
             entry.totals.bytes as f64 * 100.0 / total as f64
         };
-        let name = entry.path.file_name().unwrap_or(entry.path.as_os_str());
         let suffix = if entry.is_dir { "\\" } else { "" };
         writeln!(
             out,
             "{:>10}  {share:5.1}%  {:indent$}{}{suffix}",
             format_size(entry.totals.bytes),
             "",
-            name.to_string_lossy(),
+            entry.name.to_string_lossy(),
             indent = level * 2
         )?;
         write_entries(out, &entry.children, total, top, level + 1)?;
@@ -48,15 +47,13 @@ fn write_entries(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use treeline::Totals;
 
     use super::*;
 
     fn entry(name: &str, bytes: u64, children: Vec<Entry>) -> Entry {
         Entry {
-            path: PathBuf::from(name),
+            name: name.into(),
             is_dir: !children.is_empty(),
             totals: Totals { bytes, files: 1 },
             children,

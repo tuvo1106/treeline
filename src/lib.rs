@@ -1,5 +1,6 @@
 //! Directory size scanning.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,7 +16,8 @@ pub struct Totals {
 /// A file or folder at or above the requested depth.
 #[derive(Debug)]
 pub struct Entry {
-    pub path: PathBuf,
+    /// The file or folder name. Full paths are not kept, to save memory.
+    pub name: OsString,
     pub is_dir: bool,
     pub totals: Totals,
     /// Largest first. Empty for files and for folders at the depth limit.
@@ -116,7 +118,7 @@ pub fn scan(root: &Path, depth: usize) -> io::Result<Report> {
             let owner = if current.level < depth {
                 nodes.push(Node {
                     entry: Entry {
-                        path: item.path(),
+                        name: item.file_name(),
                         is_dir: meta.is_dir(),
                         totals: Totals::default(),
                         children: Vec::new(),
@@ -169,7 +171,7 @@ fn sort_largest_first(entries: &mut [Entry]) {
         b.totals
             .bytes
             .cmp(&a.totals.bytes)
-            .then(a.path.cmp(&b.path))
+            .then_with(|| a.name.cmp(&b.name))
     });
 }
 
@@ -227,7 +229,7 @@ mod tests {
 
         assert_eq!(report.totals.bytes, 310);
         assert_eq!(report.totals.files, 3);
-        assert_eq!(report.entries[0].path, dir.0.join("big"));
+        assert_eq!(report.entries[0].name, "big");
         assert_eq!(report.entries[0].totals.bytes, 300);
         assert!(report.entries[0].is_dir);
         assert!(report.skipped.is_empty());
@@ -246,7 +248,7 @@ mod tests {
         let big = &report.entries[0];
         assert_eq!(big.totals.bytes, 700);
         let deeper = &big.children[0];
-        assert_eq!(deeper.path, dir.0.join("big").join("deeper"));
+        assert_eq!(deeper.name, "deeper");
         assert_eq!(deeper.totals.bytes, 600);
         assert_eq!(deeper.totals.files, 2);
         assert!(deeper.children.is_empty());
