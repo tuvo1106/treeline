@@ -18,7 +18,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let report = match scan(&args.root) {
+    let report = match scan(&args.root, 1) {
         Ok(report) => report,
         Err(error) => {
             eprintln!("treeline: cannot read {}: {error}", args.root.display());
