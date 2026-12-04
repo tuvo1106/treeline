@@ -16,7 +16,7 @@ use tree::{Id, Tree};
 const SIZE_WIDTH: f32 = 80.0;
 const BAR_WIDTH: f32 = 140.0;
 const INDENT: f32 = 18.0;
-const ARROW_SIZE: f32 = 12.0;
+const ARROW_SIZE: f32 = 8.0;
 
 fn main() -> eframe::Result {
     let first = std::env::args_os().nth(1).map(PathBuf::from);
