@@ -1,0 +1,279 @@
+// Release builds are windowed programs, so no console appears behind them.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod explorer;
+mod tree;
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::thread;
+
+use eframe::egui;
+use treeline::{default_threads, format_size, scan, MAX_DEPTH};
+
+use tree::{Id, Tree};
+
+const SIZE_WIDTH: f32 = 80.0;
+const BAR_WIDTH: f32 = 140.0;
+const INDENT: f32 = 18.0;
+
+fn main() -> eframe::Result {
+    let first = std::env::args_os().nth(1).map(PathBuf::from);
+    eframe::run_native(
+        "treeline",
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 600.0]),
+            ..Default::default()
+        },
+        Box::new(move |creation| {
+            let mut app = App::default();
+            if let Some(path) = first {
+                app.path = path.display().to_string();
+                app.start(&creation.egui_ctx);
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}
+
+#[derive(Default)]
+enum State {
+    #[default]
+    Idle,
+    Scanning(mpsc::Receiver<Result<Tree, String>>),
+    Failed(String),
+    Done(Tree),
+}
+
+#[derive(Default)]
+struct App {
+    path: String,
+    state: State,
+    /// The last thing that went wrong outside of scanning.
+    notice: Option<String>,
+}
+
+/// What the user asked of a row, applied once the rows have been drawn.
+enum Action {
+    Toggle(Id),
+    Show(PathBuf, bool),
+}
+
+impl App {
+    /// Scans the typed path on another thread, replacing any earlier result.
+    fn start(&mut self, ctx: &egui::Context) {
+        let typed = self.path.trim().to_owned();
+        if typed.is_empty() {
+            return;
+        }
+        self.notice = None;
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            // Explorer needs absolute paths later on.
+            let result = std::path::absolute(&typed)
+                .and_then(|root| {
+                    let report = scan(&root, MAX_DEPTH, default_threads())?;
+                    Ok(Tree::new(root, report))
+                })
+                .map_err(|error| format!("Cannot read {typed}: {error}"));
+            // The window may have closed in the meantime.
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.state = State::Scanning(receiver);
+    }
+
+    fn receive(&mut self) {
+        let State::Scanning(receiver) = &self.state else {
+            return;
+        };
+        self.state = match receiver.try_recv() {
+            Ok(Ok(tree)) => State::Done(tree),
+            Ok(Err(message)) => State::Failed(message),
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                State::Failed("The scan stopped unexpectedly.".into())
+            }
+        };
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let idle = !matches!(self.state, State::Scanning(_));
+        let mut start = false;
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(idle, |ui| {
+                if ui.button("Browse…").clicked() {
+                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                        self.path = folder.display().to_string();
+                        start = true;
+                    }
+                }
+                start |= ui.button("Scan").clicked();
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.path)
+                        .hint_text("Folder to scan")
+                        .desired_width(f32::INFINITY),
+                );
+                start |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
+        });
+        if start {
+            self.start(ui.ctx());
+        }
+    }
+
+    fn status(&self, ui: &mut egui::Ui) {
+        if let State::Done(tree) = &self.state {
+            let report = &tree.report;
+            let mut text = format!(
+                "{} in {} files",
+                format_size(report.totals.bytes),
+                report.totals.files
+            );
+            if !report.skipped.is_empty() {
+                text += &format!(
+                    "  ·  {} paths could not be read, so totals are low",
+                    report.skipped.len()
+                );
+            }
+            ui.label(text);
+        }
+        if let Some(notice) = &self.notice {
+            ui.colored_label(ui.visuals().error_fg_color, notice);
+        }
+    }
+
+    fn contents(&mut self, ui: &mut egui::Ui) {
+        let action = match &self.state {
+            State::Idle => {
+                ui.label("Choose a folder to see what is using its space.");
+                None
+            }
+            State::Scanning(_) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Scanning…");
+                });
+                None
+            }
+            State::Failed(message) => {
+                ui.colored_label(ui.visuals().error_fg_color, message);
+                None
+            }
+            State::Done(tree) => rows(ui, tree),
+        };
+        match action {
+            Some(Action::Toggle(id)) => {
+                if let State::Done(tree) = &mut self.state {
+                    tree.toggle(&id);
+                    ui.ctx().request_repaint();
+                }
+            }
+            Some(Action::Show(path, is_dir)) => {
+                self.notice = explorer::show(&path, is_dir)
+                    .err()
+                    .map(|error| format!("Cannot open Explorer: {error}"));
+            }
+            None => {}
+        }
+    }
+}
+
+/// Draws the visible rows. Only those on screen are laid out.
+fn rows(ui: &mut egui::Ui, tree: &Tree) -> Option<Action> {
+    let mut action = None;
+    let height = ui.spacing().interact_size.y;
+    egui::ScrollArea::vertical().auto_shrink(false).show_rows(
+        ui,
+        height,
+        tree.rows().len(),
+        |ui, visible| {
+            for id in &tree.rows()[visible] {
+                // Rows keep their identity when others above them open or close.
+                ui.push_id(id, |ui| {
+                    if let Some(chosen) = row(ui, tree, id, height) {
+                        action = Some(chosen);
+                    }
+                });
+            }
+        },
+    );
+    action
+}
+
+fn row(ui: &mut egui::Ui, tree: &Tree, id: &Id, height: f32) -> Option<Action> {
+    let entry = tree.entry(id);
+    let mut action = None;
+    ui.horizontal(|ui| {
+        ui.set_height(height);
+        ui.allocate_ui_with_layout(
+            egui::vec2(SIZE_WIDTH, height),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.set_min_width(SIZE_WIDTH);
+                ui.monospace(format_size(entry.totals.bytes));
+            },
+        );
+        let share = tree.share(id);
+        ui.add(
+            egui::ProgressBar::new(share)
+                .desired_width(BAR_WIDTH)
+                .desired_height(height - 4.0)
+                .text(format!("{:.1}%", share * 100.0)),
+        );
+        ui.add_space(INDENT * (id.len() - 1) as f32);
+
+        let arrow = if entry.children.is_empty() {
+            ""
+        } else if tree.is_expanded(id) {
+            "⏷"
+        } else {
+            "⏵"
+        };
+        let arrow = ui.add_sized([INDENT, height], egui::Button::new(arrow).frame(false));
+
+        let mut name = entry.name.to_string_lossy().into_owned();
+        if entry.is_dir {
+            name.push('\\');
+        }
+        if entry.incomplete {
+            name.push_str("  (incomplete)");
+        }
+        let label = ui.add(
+            egui::Label::new(name)
+                .truncate()
+                .selectable(false)
+                .sense(egui::Sense::click()),
+        );
+
+        if arrow.clicked() || label.double_clicked() {
+            action = Some(Action::Toggle(id.clone()));
+        }
+        label.context_menu(|ui| {
+            let text = if entry.is_dir {
+                "Open in Explorer"
+            } else {
+                "Show in Explorer"
+            };
+            if ui.button(text).clicked() {
+                action = Some(Action::Show(tree.path(id), entry.is_dir));
+                ui.close();
+            }
+            if ui.button("Copy path").clicked() {
+                ui.ctx().copy_text(tree.path(id).display().to_string());
+                ui.close();
+            }
+        });
+    });
+    action
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.receive();
+        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
+        egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.contents(ui));
+    }
+}
