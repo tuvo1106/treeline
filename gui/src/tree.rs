@@ -1,5 +1,6 @@
 //! Which parts of a scan are expanded, and the rows that makes visible.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -74,6 +75,83 @@ impl Tree {
         self.rebuild();
     }
 
+    /// Drops an entry that has gone from the disk, taking it out of every total
+    /// above it. Ids from before this call no longer apply.
+    pub fn remove(&mut self, id: &[usize]) {
+        let gone = self.path(id);
+        let (&index, above) = id.split_last().expect("an id is never empty");
+        let removed = self.siblings(above).remove(index);
+        self.renumber(above, |i| match i.cmp(&index) {
+            Ordering::Less => Some(i),
+            Ordering::Equal => None,
+            Ordering::Greater => Some(i - 1),
+        });
+
+        let totals = &mut self.report.totals;
+        totals.bytes = totals.bytes.saturating_sub(removed.totals.bytes);
+        totals.files = totals.files.saturating_sub(removed.totals.files);
+        self.report
+            .skipped
+            .retain(|skipped| !skipped.path.starts_with(&gone));
+
+        // Deepest first, so that reordering one level leaves the ids above alone.
+        for length in (1..=above.len()).rev() {
+            let id = &above[..length];
+            let path = self.path(id);
+            let incomplete = self
+                .report
+                .skipped
+                .iter()
+                .any(|skipped| skipped.path.starts_with(&path));
+            let (&from, parent) = id.split_last().expect("an id is never empty");
+            let siblings = self.siblings(parent);
+            let entry = &mut siblings[from];
+            entry.totals.bytes = entry.totals.bytes.saturating_sub(removed.totals.bytes);
+            entry.totals.files = entry.totals.files.saturating_sub(removed.totals.files);
+            entry.incomplete = incomplete;
+
+            // Now smaller, so it may belong further down.
+            let to = from
+                + siblings[from + 1..]
+                    .iter()
+                    .take_while(|other| goes_before(other, &siblings[from]))
+                    .count();
+            siblings[from..=to].rotate_left(1);
+            self.renumber(parent, |i| {
+                Some(if i == from {
+                    to
+                } else if i > from && i <= to {
+                    i - 1
+                } else {
+                    i
+                })
+            });
+        }
+        self.rebuild();
+    }
+
+    /// The list holding the children of `parent`, which is empty for the top.
+    fn siblings(&mut self, parent: &[usize]) -> &mut Vec<Entry> {
+        parent
+            .iter()
+            .fold(&mut self.report.entries, |list, &i| &mut list[i].children)
+    }
+
+    /// Keeps the same entries open after the children of `parent` have moved.
+    /// `moved` gives each child's new index, or `None` if it has gone.
+    fn renumber(&mut self, parent: &[usize], moved: impl Fn(usize) -> Option<usize>) {
+        let level = parent.len();
+        self.expanded = std::mem::take(&mut self.expanded)
+            .into_iter()
+            .filter_map(|mut id| {
+                if id.len() > level && id.starts_with(parent) {
+                    id[level] = moved(id[level])?;
+                }
+                Some(id)
+            })
+            .collect();
+    }
+
     fn rebuild(&mut self) {
         let mut rows = Vec::new();
         // Pushed in reverse so that they come off the stack in order.
@@ -95,9 +173,14 @@ impl Tree {
     }
 }
 
+/// The order the scanner lists entries in: largest first, then by name.
+fn goes_before(a: &Entry, b: &Entry) -> bool {
+    (b.totals.bytes, &a.name) < (a.totals.bytes, &b.name)
+}
+
 #[cfg(test)]
 mod tests {
-    use treeline::Totals;
+    use treeline::{Skipped, Totals};
 
     use super::*;
 
@@ -177,5 +260,60 @@ mod tests {
         let expected: PathBuf = ["root", "big", "deeper", "c"].iter().collect();
         assert_eq!(tree.path(&[0, 0, 0]), expected);
         assert_eq!(tree.share(&[1]), 0.25);
+    }
+
+    #[test]
+    fn removing_an_entry_takes_it_out_of_the_totals() {
+        let mut tree = sample();
+        tree.toggle(&[0]);
+
+        tree.remove(&[0, 1]);
+
+        assert_eq!(names(&tree), ["big", "deeper", "small"]);
+        assert_eq!(tree.entry(&[0]).totals.bytes, 60);
+        assert_eq!(tree.report.totals.bytes, 85);
+        assert_eq!(tree.report.totals.files, 2);
+    }
+
+    #[test]
+    fn a_folder_that_shrinks_moves_down_and_stays_open() {
+        let mut tree = sample();
+        tree.toggle(&[0]);
+
+        // Takes "big" from 75 to 15, below "small" at 25.
+        tree.remove(&[0, 0]);
+
+        assert_eq!(names(&tree), ["small", "big", "b"]);
+        assert!(tree.is_expanded(&[1]));
+    }
+
+    #[test]
+    fn open_folders_stay_open_when_an_earlier_one_goes() {
+        let mut tree = sample();
+        tree.toggle(&[0]);
+        tree.toggle(&[0, 0]);
+
+        tree.remove(&[1]);
+        assert_eq!(names(&tree), ["big", "deeper", "c", "b"]);
+
+        tree.remove(&[0]);
+        assert!(names(&tree).is_empty());
+        assert_eq!(tree.report.totals.bytes, 0);
+    }
+
+    #[test]
+    fn removing_the_unreadable_part_clears_the_marks() {
+        let mut tree = sample();
+        tree.report.entries[0].incomplete = true;
+        tree.report.entries[0].children[0].incomplete = true;
+        tree.report.skipped.push(Skipped {
+            path: tree.path(&[0, 0]),
+            error: std::io::ErrorKind::PermissionDenied.into(),
+        });
+
+        tree.remove(&[0, 0]);
+
+        assert!(tree.report.skipped.is_empty());
+        assert!(!tree.entry(&[1]).incomplete);
     }
 }
