@@ -1,19 +1,26 @@
-# Project Name
+# treeline
 
-<!-- One or two sentences: what this is and who it's for. -->
+A command-line tool that shows which files and folders are using your disk space.
 
 ## Stack
 
-<!-- Bullet list of the main technologies, each with a one-clause reason if it's not obvious. -->
+- Rust, standard library only
 
 ## Setup
 
+Install [rustup](https://rustup.rs) and, on Windows, the Microsoft C++ build tools. Then:
+
 ```bash
+cargo run --release -- <PATH> --top 20
 ```
+
+Sizes are logical file sizes, not size on disk. Symlinks and junctions are not
+followed. Hard-linked files are counted once per link.
 
 ## Testing
 
 ```bash
+cargo test
 ```
 
 ## License
