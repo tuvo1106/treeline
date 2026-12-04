@@ -82,7 +82,6 @@ mod tests {
         assert_eq!(typed(r"C:\Users"), Some(PathBuf::from(r"C:\Users")));
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_picked_path_survives_until_the_text_is_edited() {
         use std::ffi::OsString;

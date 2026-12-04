@@ -1,7 +1,10 @@
 //! How full the drive holding a folder is.
 
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
+
+use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Space {
@@ -21,20 +24,7 @@ impl Space {
 }
 
 /// Asks Windows about the drive or share that holds `folder`.
-#[cfg(windows)]
 pub fn space(folder: &Path) -> io::Result<Space> {
-    use std::os::windows::ffi::OsStrExt;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetDiskFreeSpaceExW(
-            directory: *const u16,
-            free_to_caller: *mut u64,
-            total: *mut u64,
-            total_free: *mut u64,
-        ) -> i32;
-    }
-
     // A network share has to end in a backslash, and other folders may.
     let wide: Vec<u16> = folder
         .join("")
@@ -53,19 +43,10 @@ pub fn space(folder: &Path) -> io::Result<Space> {
     Ok(Space { free, total })
 }
 
-#[cfg(not(windows))]
-pub fn space(_folder: &Path) -> io::Result<Space> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "only supported on Windows",
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
     #[test]
     fn reads_the_drive_holding_a_folder() {
         let space = space(&std::env::temp_dir()).unwrap();

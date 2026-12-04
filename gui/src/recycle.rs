@@ -1,7 +1,12 @@
 //! Moving a file or folder to the Recycle Bin.
 
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, Prefix};
+
+use windows_sys::Win32::UI::Shell::{
+    SHFileOperationW, FOF_ALLOWUNDO, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW,
+};
 
 /// What became of the item once Windows had been asked to move it.
 #[derive(Debug)]
@@ -113,14 +118,7 @@ fn settle(path: &Path, aborted: bool, code: i32) -> Outcome {
 ///
 /// `owner` is the window that any such question belongs to, or 0 for none. This
 /// can take a long time, so call it away from the window's own thread.
-#[cfg(windows)]
 pub fn recycle(root: &Path, path: &Path, is_dir: bool, owner: isize) -> io::Result<Outcome> {
-    use std::os::windows::ffi::OsStrExt;
-
-    use windows_sys::Win32::UI::Shell::{
-        SHFileOperationW, FOF_ALLOWUNDO, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW,
-    };
-
     check_path(path)?;
     check_item(root, path, is_dir)?;
 
@@ -143,15 +141,7 @@ pub fn recycle(root: &Path, path: &Path, is_dir: bool, owner: isize) -> io::Resu
     Ok(settle(path, aborted, code))
 }
 
-#[cfg(not(windows))]
-pub fn recycle(_root: &Path, _path: &Path, _is_dir: bool, _owner: isize) -> io::Result<Outcome> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "only supported on Windows",
-    ))
-}
-
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

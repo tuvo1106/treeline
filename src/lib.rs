@@ -4,9 +4,13 @@ use std::ffi::OsString;
 use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+mod monitor;
+mod size;
 mod walk;
+
+pub use monitor::Monitor;
+pub use size::format_size;
 
 use walk::{Job, Listing};
 
@@ -46,44 +50,6 @@ pub struct Report {
     pub skipped: Vec<Skipped>,
 }
 
-/// Watches a running scan from another thread, and can stop it.
-///
-/// Use a new one for each scan. The counts are never reset, and a cancelled
-/// monitor stays cancelled.
-#[derive(Debug, Default)]
-pub struct Monitor {
-    files: AtomicU64,
-    bytes: AtomicU64,
-    cancelled: AtomicBool,
-}
-
-impl Monitor {
-    /// Files counted so far.
-    pub fn files(&self) -> u64 {
-        self.files.load(Ordering::Relaxed)
-    }
-
-    /// Bytes counted so far.
-    pub fn bytes(&self) -> u64 {
-        self.bytes.load(Ordering::Relaxed)
-    }
-
-    /// Asks the scan to stop. Folders being listed are abandoned at their next
-    /// entry, though a call that Windows has yet to answer cannot be interrupted.
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
-    }
-
-    fn count(&self, files: u64, bytes: u64) {
-        self.files.fetch_add(files, Ordering::Relaxed);
-        self.bytes.fetch_add(bytes, Ordering::Relaxed);
-    }
-}
-
 /// An entry being built, and where it hangs in the tree.
 struct Node {
     entry: Entry,
@@ -102,7 +68,7 @@ struct Place {
 
 /// The report as it is being built.
 #[derive(Default)]
-struct Tree {
+struct Builder {
     depth: usize,
     nodes: Vec<Node>,
     report: Report,
@@ -143,9 +109,9 @@ pub fn scan_with(
     threads: usize,
     monitor: &Monitor,
 ) -> io::Result<Option<Report>> {
-    let mut tree = Tree {
+    let mut builder = Builder {
         depth: depth.clamp(1, MAX_DEPTH),
-        ..Tree::default()
+        ..Builder::default()
     };
     let top = Place {
         owner: None,
@@ -154,7 +120,7 @@ pub fn scan_with(
     // The root is listed here so that its error can be returned.
     let stop = || monitor.is_cancelled();
     let listing = walk::list(root, &stop)?;
-    let first = tree.add(root, top, Ok(listing), monitor);
+    let first = builder.add(root, top, Ok(listing), monitor);
     walk::walk(
         first,
         threads.clamp(1, MAX_THREADS),
@@ -164,13 +130,13 @@ pub fn scan_with(
             if monitor.is_cancelled() {
                 return ControlFlow::Break(());
             }
-            ControlFlow::Continue(tree.add(&job.path, job.context, listing, monitor))
+            ControlFlow::Continue(builder.add(&job.path, job.context, listing, monitor))
         },
     );
-    Ok((!monitor.is_cancelled()).then(|| tree.finish()))
+    Ok((!monitor.is_cancelled()).then(|| builder.finish()))
 }
 
-impl Tree {
+impl Builder {
     /// Records one folder's listing and returns the folders found in it.
     fn add(
         &mut self,
@@ -283,25 +249,10 @@ fn sort_largest_first(entries: &mut [Entry]) {
     });
 }
 
-/// Formats a byte count using binary units, matching what Explorer shows.
-pub fn format_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64 / 1024.0;
-    let mut unit = 0;
-    // 1023.95 and up would print as "1024.0", so it belongs to the next unit.
-    while value >= 1023.95 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    format!("{value:.1} {}", UNITS[unit])
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
 
@@ -418,7 +369,6 @@ mod tests {
         assert_eq!(format!("{:?}", one.entries), format!("{:?}", many.entries));
     }
 
-    #[cfg(windows)]
     #[test]
     fn marks_folders_above_an_unreadable_one_as_incomplete() {
         let dir = TempDir::new("denied");
@@ -447,7 +397,6 @@ mod tests {
         assert!(!find("fine").incomplete);
     }
 
-    #[cfg(windows)]
     #[test]
     fn does_not_follow_junctions() {
         let dir = TempDir::new("junction");
@@ -470,15 +419,5 @@ mod tests {
     #[test]
     fn missing_root_is_an_error() {
         assert!(scan(Path::new("treeline-no-such-folder"), 1, 4).is_err());
-    }
-
-    #[test]
-    fn formats_sizes() {
-        assert_eq!(format_size(0), "0 B");
-        assert_eq!(format_size(1023), "1023 B");
-        assert_eq!(format_size(1536), "1.5 KB");
-        assert_eq!(format_size(1024 * 1024 - 1), "1.0 MB");
-        assert_eq!(format_size(1024 * 1024 * 1024 - 1), "1.0 GB");
-        assert_eq!(format_size(5 * 1024 * 1024 * 1024), "5.0 GB");
     }
 }

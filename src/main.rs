@@ -23,7 +23,7 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("treeline: cannot read {}: {error}", args.root.display());
             // Windows names cannot contain quotes, so one here came from the shell.
-            if cfg!(windows) && args.root.to_string_lossy().contains('"') {
+            if args.root.to_string_lossy().contains('"') {
                 eprintln!("hint: remove the trailing '\\' from the quoted path");
             }
             return ExitCode::FAILURE;
