@@ -9,7 +9,6 @@ mod tree;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::thread;
-use std::time::Duration;
 
 use eframe::egui;
 use treeline::{default_threads, format_size, scan_with, Entry, Monitor, MAX_DEPTH};
@@ -21,8 +20,6 @@ const SIZE_WIDTH: f32 = 80.0;
 const BAR_WIDTH: f32 = 140.0;
 const INDENT: f32 = 18.0;
 const ARROW_SIZE: f32 = 8.0;
-/// How often the counts are redrawn during a scan.
-const REFRESH: Duration = Duration::from_millis(100);
 
 fn main() -> eframe::Result {
     let first = std::env::args_os().nth(1).map(PathBuf::from);
@@ -135,6 +132,7 @@ impl App {
             }
         };
     }
+
     fn toolbar(&mut self, ui: &mut egui::Ui, window: &eframe::Frame) {
         let idle = !matches!(self.state, State::Scanning { .. });
         let mut start = false;
@@ -211,18 +209,19 @@ impl App {
             State::Scanning { monitor, .. } => {
                 let mut action = None;
                 ui.horizontal(|ui| {
+                    // The spinner redraws every frame, which also keeps the
+                    // counts moving.
                     ui.spinner();
+                    // Ahead of the counts, whose changing width would move it.
+                    if ui.button("Stop").clicked() {
+                        action = Some(Action::Stop);
+                    }
                     ui.label(format!(
                         "Scanning… {} in {} files so far",
                         format_size(monitor.bytes()),
                         monitor.files()
                     ));
-                    if ui.button("Stop").clicked() {
-                        action = Some(Action::Stop);
-                    }
                 });
-                // Keeps the counts moving.
-                ui.ctx().request_repaint_after(REFRESH);
                 action
             }
             State::Stopped => {
