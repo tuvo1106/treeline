@@ -2,8 +2,10 @@
 name = "treeline-gui"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.96"
 description = "Window for browsing disk usage with treeline."
 license = "MIT"
+repository = "https://github.com/tuvo1106/treeline"
 publish = false
 
 [dependencies]
@@ -11,6 +13,4 @@ eframe = "0.38.0"
 raw-window-handle = "0.6.2"
 rfd = "0.18.0"
 treeline = { path = ".." }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_UI_Shell"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_UI_Shell"] }
