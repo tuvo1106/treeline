@@ -110,15 +110,25 @@ fn walk(dir: &Path, skipped: &mut Vec<Skipped>) -> Totals {
             }
         };
         for item in items {
-            match item.and_then(|item| Ok((item.path(), item.metadata()?))) {
-                Ok((_, meta)) if meta.file_type().is_symlink() => {}
-                Ok((path, meta)) if meta.is_dir() => pending.push(path),
-                Ok((_, meta)) => {
+            let item = match item {
+                Ok(item) => item,
+                Err(error) => {
+                    skipped.push(Skipped {
+                        path: current.clone(),
+                        error,
+                    });
+                    continue;
+                }
+            };
+            match item.metadata() {
+                Ok(meta) if meta.file_type().is_symlink() => {}
+                Ok(meta) if meta.is_dir() => pending.push(item.path()),
+                Ok(meta) => {
                     totals.bytes += meta.len();
                     totals.files += 1;
                 }
                 Err(error) => skipped.push(Skipped {
-                    path: current.clone(),
+                    path: item.path(),
                     error,
                 }),
             }
